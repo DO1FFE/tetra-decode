@@ -1,5 +1,6 @@
 """Zeitlicher Ausgleich für 8-kHz-Mono-PCM mit 16 Bit je Abtastwert."""
 
+from collections import deque
 import threading
 import time
 
@@ -8,10 +9,14 @@ class Audiopuffer:
     START_MS = 240
     RAMPE = 40  # 5 ms bei 8 kHz
 
-    def __init__(self):
+    def __init__(self, reserve_ms=0):
         self.sperre = threading.Lock()
         self.daten = bytearray()
-        self.ziel = self.START_MS
+        self.mindestziel = min(440, self.START_MS + max(0, reserve_ms))
+        self.ziel = self.mindestziel
+        self.wartebytes = 0
+        self.lücken = deque(maxlen=30)
+        self.mitschnitt = None
         self.beginn = self.letzter_eingang = None
         self.spielt = self.leer = False
         self.letzte_lücke = self.längste_lücke = 0
@@ -37,6 +42,8 @@ class Audiopuffer:
         spitze = max(map(abs, memoryview(daten)[:len(daten) & ~1].cast("h")), default=0)
         with self.sperre:
             jetzt = time.monotonic()
+            if self.mitschnitt is not None:
+                self.mitschnitt.extend(daten)
             self.eingang += len(daten)
             self.spitze = max(self.spitze, spitze)
             self.maximum = max(self.maximum, spitze)
@@ -57,6 +64,8 @@ class Audiopuffer:
                     else:
                         grenze = 40 if self.letzte_lücke <= 200 else 80
                         self.nachlauf_ms = min(grenze, max(0, 120 - self.offene_stille // 16))
+                    self.lücken.append((self.unterläufe, self.letzte_lücke, self.offene_stille // 16,
+                                        self.nachlauf_ms, self.ziel))
                     self.letzter_aussetzer = jetzt
                     self.wiederauffüllen = True
                     self._anheben()
@@ -78,6 +87,18 @@ class Audiopuffer:
                 del self.daten[:überschuss]
                 self.überläufe += 1
                 self.stabil = 0
+
+    def aufnahmedaten(self, weiter):
+        # Nur den Speicher tauschen. Dateioperationen erfolgen außerhalb der Sperre.
+        with self.sperre:
+            bisher = self.mitschnitt
+            self.mitschnitt = bytearray() if weiter else None
+            return bisher
+
+    def diagnose(self):
+        with self.sperre:
+            return ((self.fehlende_bytes - self.wartebytes) // 16, self.wartebytes // 16,
+                    list(self.lücken))
 
     def pegel(self):
         """Nur die Spitzen seit der letzten Anzeige zusammenfassen."""
@@ -141,6 +162,7 @@ class Audiopuffer:
                 if self.leer and self.ton_am_ende:
                     self.offene_stille += bedarf
                 elif self.wiederauffüllen:
+                    self.wartebytes += bedarf
                     self.fehlende_bytes += bedarf
                 return bytes(bedarf)
             self.wiederauffüllen = False
@@ -153,7 +175,7 @@ class Audiopuffer:
                 if self.ton_am_ende:
                     self.stabil += länge
             if self.stabil >= 320000:  # 20 Sekunden tatsächlich ausgegebener Ton
-                self.ziel = max(self.START_MS, self.ziel - 20)
+                self.ziel = max(self.mindestziel, self.ziel - 20)
                 self.stabil = 0
             if länge < bedarf:
                 self.spielt = False

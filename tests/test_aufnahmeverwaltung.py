@@ -1,0 +1,71 @@
+"""Audio und Dateigrenzen ohne Empfangsgerät prüfen."""
+
+from pathlib import Path
+import os
+import shutil
+import tempfile
+import unittest
+from unittest import mock
+import wave
+
+from aufnahmeverwaltung import Aufnahme, begrenzen, verlauf
+
+
+class AufnahmeTests(unittest.TestCase):
+    def setUp(self):
+        profil = tempfile.TemporaryDirectory()
+        self.addCleanup(profil.cleanup)
+        self.ordner = Path(profil.name)
+
+    def schreiben(self, daten, rate=8000, **regeln):
+        aufnahme = Aufnahme(self.ordner, "voice", rate, regeln)
+        aufnahme.writeframes(daten)
+        aufnahme.close().result(timeout=30)
+        return aufnahme.ziel
+
+    def test_stille_und_mindestdauer(self):
+        self.assertTrue(self.schreiben(bytes(16000)).exists())
+        self.assertFalse(self.schreiben(bytes(16000), stille=True).exists())
+        self.assertFalse(self.schreiben(b"\1\0", mindestdauer=1).exists())
+        for rate in (8000, 48000):
+            ziel = self.schreiben(b"\1\0" * rate, rate, stille=True, mindestdauer=1)
+            with wave.open(str(ziel)) as datei:
+                self.assertEqual(datei.getframerate(), rate)
+                self.assertEqual(datei.getnframes(), rate)
+
+    def test_ungültige_grenzen_löschen_nichts(self):
+        alt = self.schreiben(bytes(160))
+        neu = self.schreiben(bytes(160), tage=-1, mb=-1, stille="false", mindestdauer=True)
+        self.assertTrue(alt.exists() and neu.exists())
+
+    def test_alter_platz_und_fremddateien(self):
+        alt = self.schreiben(bytes(160))
+        fremd = self.ordner / "voice_20260101_180000.wav"
+        fremd.write_bytes(b"test")
+        for datei in (alt, fremd):
+            os.utime(datei, (1000000000, 1000000000))
+        begrenzen(self.ordner, 1, 0)
+        self.assertFalse(alt.exists())
+        self.assertTrue(fremd.exists())
+        groß = self.schreiben(bytes(1100000))
+        neu = self.schreiben(bytes(1200000), mb=1)
+        self.assertFalse(groß.exists())
+        self.assertTrue(neu.exists())
+
+    def test_ohne_ffmpeg_bleibt_wav(self):
+        with mock.patch("aufnahmeverwaltung.shutil.which", return_value=None):
+            with self.assertLogs("tetra.aufnahmeverwaltung", level="ERROR"):
+                ziel = self.schreiben(bytes(16000), mp3=True)
+        self.assertTrue(ziel.exists())
+        self.assertIn("FFmpeg", verlauf()[-1])
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg fehlt")
+    def test_echter_export(self):
+        for rate in (8000, 48000):
+            ziel = self.schreiben(b"\1\0" * rate, rate, mp3=True)
+            self.assertTrue(ziel.exists())
+            self.assertGreater(ziel.with_suffix(".mp3").stat().st_size, 100)
+            self.assertFalse(list(self.ordner.glob("*.teil*")))
+
+
+# © 2026 Erik Schauer, do1ffe@darc.de

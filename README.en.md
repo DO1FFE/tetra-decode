@@ -12,6 +12,24 @@ talkgroup selection, packet statistics, scheduled scans and audio controls.
 Reception depends on the connected SDR, its driver, the available signal and
 the external decoder components.
 
+## Direct reception tools
+
+**Channel spectrum** opens a window with auto level, smoothing and waterfall. The GNU Radio channel filter supplies 256 samples around the tuned frequency without interrupting reception. Without samples the graph stays blank. Double-clicking or applying a favourite switches to single-frequency mode and briefly interrupts reception while keeping the identifier list.
+
+**Save WAV** toggles recording of permitted decoder audio and resets when reception stops. **Recordings** opens shared file rules including MP3. **Favourites** shares entries with advanced mode.
+
+**Diagnostics** separates estimated silence due to an empty buffer from time spent refilling it. The last 30 detected gaps include delivery intervals and buffer targets. CRC statistics cover only the displayed time window. On Windows, direct reception with 40 ms blocks starts with a 320 ms prebuffer instead of 240 ms.
+
+## Spectrum, favourites and recordings
+
+Under **Advanced → Spectrum**, click to select a sample, Ctrl-click for a nearby peak and double-click to tune and end scanning. Scroll to zoom and middle-click to reset. Right-click to save a favourite. **Favourites** supports renaming, removal and JSON import/export. Imports preserve existing names.
+
+**Auto level** adjusts the vertical scale and waterfall colours. Disable it to freeze the range. **Smooth** affects only the curve. The waterfall shows up to 90 sweeps, newest at the top. **Diagnostics** displays raw statistics and up to 150 sweep and recording events each, with text export.
+
+**Recordings** sets rules for new WAV recordings. Enable recording separately with **Save WAV**. Filters and limits are off by default. Digital silence means all samples are zero. Minimum duration also discards short recordings containing audio. Additional MP3 export requires FFmpeg with libmp3lame on PATH.
+
+Age and storage limits permanently delete older files using the new `voice_TD_` or `rec_TD_` naming scheme when a recording finishes. WAV and MP3 count together per folder. The latest recording is kept even if it exceeds the limit. Legacy filenames are left untouched.
+
 ## Select English
 
 Open **Einstellungen → Sprache** and select **English**. In English, these

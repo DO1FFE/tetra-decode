@@ -104,6 +104,71 @@ class SprachwahlTests(unittest.TestCase):
 
 
 class OberflächeTests(unittest.TestCase):
+    def test_direktspektrum_mit_testton(self):
+        from io import BytesIO
+        from types import SimpleNamespace
+        w = self._neues_fenster()
+        w.schnellstart_einrichten()
+        s = w.schnell
+        s.takt.stop()
+        s.aktiv = True
+        s.hz = 420000000
+        d = s.dekoder = self.gui.TetraDecoder()
+        d.kanalspektrum.connect(s._kanalspektrum)
+        d._running.set()
+        np = self.gui.np
+        # Nur den Messblock aus dem eingebetteten eigenen GNU-Radio-Skript ausführen.
+        quelle = self.gui._TETRA_CHANNELIZER_SCRIPT
+        teil = quelle[quelle.index("class Kanalpegel"):quelle.index("class tetra_channelizer")]
+        class Block:
+            def __init__(self, **optionen):
+                pass
+        raum = dict(os=os, sys=sys, np=np, out_rate=36000, gr=SimpleNamespace(sync_block=Block))
+        exec(teil, raum)
+        ausgabe = StringIO()
+        with redirect_stderr(ausgabe), mock.patch.dict(os.environ, {"TETRA_SPEKTRUM": "1"}):
+            signal = np.exp(2j * np.pi * np.arange(7424) * 8 / 256)
+            raum["Kanalpegel"]().work([signal], [])
+        d._pegel_lesen(SimpleNamespace(stderr=BytesIO(ausgabe.getvalue().encode())))
+        s._spektrum()
+        self.assertEqual(s.kurve.wert.xy[0], s.hz + 1125)
+        d.kanalspektrum.emit(36000, np.zeros(256))
+        self.assertEqual(len(s.kurve.zeilen), 2)
+        self.assertIn("Ohne PCM", w._diagnosetext())
+        w.sprachwahl_oben.setCurrentIndex(1)
+        self.assertEqual(s.diagramm.windowTitle(), "Channel spectrum")
+        with mock.patch.object(s, "_weiter") as wechsel:
+            s.kurve.abstimmen.emit(421012500)
+            wechsel.assert_called_once()
+            self.assertEqual(s.warteschlange[0]["frequency_hz"], 421012500)
+        d._running.clear()
+        s.dekoder = None
+        s.aktiv = False
+        s.stoppen()
+        self.assertEqual(len(s.kurve.raster), 0)
+        self.assertEqual(s.spektrumhinweis.text(), "Reception stopped")
+        s.diagramm.close()
+
+    def test_direktaufnahme_ohne_doppeltes_pcm(self):
+        w = self._neues_fenster()
+        w.schnellstart_einrichten()
+        s = w.schnell
+        spieler = s.spieler
+        spieler._stream = mock.Mock()
+        with mock.patch.object(self.gui, "Aufnahme") as datei:
+            spieler.puffer.einfügen(b"vorher")
+            s.aufnahme.setChecked(True)
+            spieler.puffer.einfügen(b"eins")
+            s._anzeigen()
+            spieler.puffer.einfügen(b"zwei")
+            s.aufnahme.setChecked(False)
+            spieler.puffer.einfügen(b"danach")
+            s._anzeigen()
+            self.assertEqual(datei.return_value.writeframes.call_args_list,
+                             [mock.call(b"eins"), mock.call(b"zwei")])
+            datei.return_value.close.assert_called_once()
+        spieler._stream = None
+
     def test_lange_audioanzeige_bei_parallelen_rufen(self):
         fenster = self._neues_fenster()
         fenster.schnellstart_einrichten()
@@ -135,6 +200,18 @@ class OberflächeTests(unittest.TestCase):
                 self.assertGreaterEqual(s.tabelle.viewport().height(), 2 * s.tabelle.rowHeight(0))
                 self.assertLess(s.tabelle.viewport().height() % s.tabelle.rowHeight(0),
                                 s.tabelle.viewport().height() // s.tabelle.rowHeight(0))
+
+    def test_version_in_beiden_sprachen_und_ansichten(self):
+        fenster = self._neues_fenster()
+        fenster.schnellstart_einrichten()
+        version = (Path(self.gui.__file__).parent / "VERSION").read_text("ascii").strip()
+        self.assertRegex(version, r"^\d+\.\d+\.\d+\.\d+$")
+        for index, name in ((1, "SDR Scanner"), (0, "SDR-Scanner")):
+            fenster.sprachwahl_oben.setCurrentIndex(index)
+            for erweitert in (True, False):
+                fenster.erweitert.setChecked(erweitert)
+                self.assertIn(name, fenster.windowTitle())
+                self.assertTrue(fenster.windowTitle().endswith(version))
 
     def test_englischer_start_mit_kopfzeile(self):
         with mock.patch.object(sys, "argv", ["programm", "--language", "en"]):
@@ -942,6 +1019,80 @@ class OberflächeTests(unittest.TestCase):
         f, p = lauf.ergänzen("a,b,425000000,430000000,2500000,1,-25,-30,-24")
         self.assertEqual(list(f / 1e6), [420, 422.5, 425, 427.5, 430])
         self.assertEqual(list(p), [-20, -10, -15, -30, -24])
+
+    def test_spektrumanzeige_und_maus(self):
+        from types import SimpleNamespace
+        w = self._neues_fenster()
+        c = w.canvas
+        x = [420000000, 421000000, 422000000]
+        c.update_spectrum(x, [-50, -20, -40])
+        c.draw()
+        self.assertTrue(c.fall.get_visible())
+        grenzen = c.ax.get_ylim()
+        w._anzeigeoption("automatik", False)
+        w._anzeigeoption("glätten", True)
+        c.update_spectrum(x, [-40, -30, -10])
+        self.assertEqual(grenzen, c.ax.get_ylim())
+        self.assertEqual(c.rohdaten[-1], -10)
+        self.assertLess(c.line.get_ydata()[-1], -10)
+        klick = SimpleNamespace(inaxes=c.fall, name="button_press_event", button=1,
+                                key="control", xdata=x[1], dblclick=False)
+        c._maus(klick)
+        self.assertEqual(w.auswahl_hz, x[2])
+        klick.dblclick = True
+        with mock.patch.object(w, "_set_frequency_and_process") as übernehmen:
+            c._maus(klick)
+            übernehmen.assert_called_once_with(x[2], source="manual")
+        klick.name = "scroll_event"
+        klick.step = 1
+        c._maus(klick)
+        self.assertLess(c.ax.get_xlim()[1] - c.ax.get_xlim()[0], 2000000)
+        self._sprache_wechseln(w, "en")
+        self.assertEqual(len(c.zeilen), 2)
+        c.update_spectrum([x[1]], [-20])
+        self.assertEqual(len(c.zeilen), 1)
+        self.assertIsNone(c.zoom)
+        self.assertFalse(c.fall.get_visible())
+
+    def test_aufnahmedialog_und_diagnoseexport(self):
+        w = self._neues_fenster()
+        qt = self.gui.QtWidgets
+        def einstellen(dialog):
+            dialog.findChildren(qt.QSpinBox)[0].setValue(3)
+            return qt.QDialog.Accepted
+        with mock.patch.object(qt.QDialog, "exec_", einstellen):
+            w._aufnahmeregeln()
+        self.assertEqual(self.gui.load_config()["aufnahmeverwaltung"]["mindestdauer"], 3)
+        self.assertEqual(w.dec_audio_player.regeln["mindestdauer"], 3)
+        ziel = self.profil / "Diagnose.txt"
+        def speichern(dialog):
+            for knopf in dialog.findChildren(qt.QPushButton):
+                knopf.click()
+            return qt.QDialog.Accepted
+        with mock.patch.object(qt.QDialog, "exec_", speichern), mock.patch.object(
+                qt.QFileDialog, "getSaveFileName", return_value=(str(ziel), "")):
+            w._diagnose()
+        self.assertIn("Messverlauf", ziel.read_text("utf-8"))
+
+    def test_favoriten_und_diagnose(self):
+        w = self._neues_fenster()
+        with mock.patch.object(self.gui.QtWidgets.QInputDialog, "getText", return_value=("Prüfung", True)):
+            w._merken(422012500)
+        self.assertEqual(self.gui.load_config()["frequenzfavoriten"]["422012500"], "Prüfung")
+        datei = self.profil / "Favoriten.json"
+        dialog = self.gui.QtWidgets.QFileDialog
+        with mock.patch.object(dialog, "getSaveFileName", return_value=(str(datei), "")):
+            w._favoritendatei(False)
+        w.favoriten.clear()
+        with mock.patch.object(dialog, "getOpenFileName", return_value=(str(datei), "")):
+            w._favoritendatei(True)
+        self.assertEqual(w.favoriten, {"422012500": "Prüfung"})
+        self.assertFalse(w._gültige_favoriten({"falsch": "Name"}))
+        w.config["telegram_token"] = "Geheimwert"
+        w.canvas.update_spectrum([422012500], [-35])
+        self.assertIn("422.012500", w._diagnosetext())
+        self.assertNotIn("Geheimwert", w._diagnosetext())
+        w.config["telegram_token"] = ""
 
     def test_spitzenwert_und_dezimalkomma(self):
         w = self._neues_fenster()

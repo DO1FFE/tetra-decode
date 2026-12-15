@@ -146,6 +146,25 @@ class AudiopufferTests(unittest.TestCase):
     def test_schwankende_anlieferung(self):
         self._anlieferung(4)
 
+    def test_direktempfang_mit_reserve(self):
+        for abstand, vorher, nachher in ((164, 100, 0), (311, 180, 140), (462, 340, 260)):
+            for reserve, erwartet in ((0, vorher), (80, nachher)):
+                p = Audiopuffer(reserve)
+                eingänge = [(0, 12), (400, 3), (400 + abstand, 3)]
+                for ms in range(0, 1600, 40):
+                    while eingänge and eingänge[0][0] <= ms:
+                        zeit, anzahl = eingänge.pop(0)
+                        self.uhr.return_value = zeit / 1000
+                        p.einfügen(self.block * anzahl)
+                    self.uhr.return_value = ms / 1000
+                    p.abholen(320)
+                leer, warten, lücken = p.diagnose()
+                self.assertEqual(leer + warten, erwartet)
+                self.assertEqual(p.ausgegeben, len(self.block) * 18)
+                self.assertEqual(len(lücken), int(erwartet > 0))
+                if abstand == 164 and not reserve:
+                    self.assertEqual((leer, warten), (60, 40))
+
     def test_windows_schübe_und_lücken(self):
         for abstand, menge, stille in ((113, 3, 0), (166, 3, 100), (166, 9, 60),
                                         (311, 3, 180), (445, 9, 340)):

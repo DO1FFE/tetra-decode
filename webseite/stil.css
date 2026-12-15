@@ -25,6 +25,10 @@ figcaption span,.wert strong{color:#66efcf}
 figure svg{width:100%;margin:7% 0 3%}
 .skala{gap:0}
 .pegel{height:12px;margin:.45rem 0 1rem;background:repeating-linear-gradient(90deg,transparent 0 6px,#0d2435 6px 9px),linear-gradient(90deg,#66efcf 51%,#ffac68 51% 59%,#375266 59%)}
+.neuheiten{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2rem 5%;margin-bottom:2rem}
+.neuheiten p{color:#405666;margin:0}
+.neuheiten h3{border-top:3px solid #40bea8;padding-top:1rem}
+kbd{font:inherit;font-size:.9em;border:1px solid #b1c6c3;border-radius:.3rem;padding:0 .25rem}
 ol{list-style:none;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:2.5rem 5%;counter-reset:schritt;margin:0}
 li{counter-increment:schritt;color:#405666;padding-left:3.3rem;position:relative}
 li:before{content:counter(schritt,decimal-leading-zero);position:absolute;left:0;top:0;color:#006962;font:bold 1.2rem monospace;border-bottom:3px solid #40bea8;padding-bottom:.35rem}
@@ -37,7 +41,7 @@ pre{padding:1rem;font-size:.95rem}
 footer{flex-wrap:wrap;padding:2rem 0}
 footer span{margin-right:auto}
 @media(max-width:800px){
-.start,ol{grid-template-columns:1fr;gap:2.5rem}
+.start,ol,.neuheiten{grid-template-columns:1fr;gap:2.5rem}
 h1{font-size:clamp(2rem,10vw,4rem)}
 section{padding:2.6rem 0}
 header,nav,footer{gap:.8rem;font-size:.88rem;flex-wrap:wrap}

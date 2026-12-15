@@ -12,6 +12,24 @@ Die grafische Oberfläche zeigt ein Echtzeit-Spektrum, bietet Start- und Stopp-S
 
 Zusätzliche Funktionen umfassen einen Scheduler für automatische Scan- und Dekodierzyklen, eine Anzeige von Zell-Informationen mit CSV-Export, einfache Paketstatistiken, Telegram-Benachrichtigungen bei Aktivität, Audioaufnahmen und Spektrum-Screenshots. In den Einstellungen kann zwischen einem hellen und einem dunklen Design gewählt werden.
 
+## Werkzeuge im Direktempfang
+
+**Kanalspektrum** öffnet ein eigenes Fenster mit Autopegel, Glättung und Wasserfall. Der GNU-Radio-Kanalfilter liefert 256 Messpunkte um die Empfangsfrequenz. Dafür muss der Stick den Kanal nicht verlassen. Ohne Messdaten bleibt das Diagramm leer. Ein Doppelklick oder die Übernahme eines Favoriten wechselt zur Einzelfrequenz und unterbricht einen laufenden Empfang kurz. Die Liste der Kennungen bleibt erhalten.
+
+**WAV speichern** schaltet die Aufnahme des freigegebenen Decoder-Audios ein und aus. Beim Empfangsstopp wird der Haken zurückgesetzt. **Aufnahmen** öffnet die gemeinsamen Dateiregeln einschließlich MP3. **Favoriten** nutzt dieselben Einträge wie der erweiterte Modus.
+
+**Diagnose** trennt die geschätzte Stille beim Leerlaufen des Puffers von der Wartezeit beim Wiederauffüllen. Die letzten 30 erkannten Lücken des Audiopuffers erscheinen mit Lieferabstand und Pufferziel. Die CRC-Anzeige bezieht sich nur auf das angegebene Zeitfenster. Der Windows-Direktempfang mit 40-ms-Blöcken startet mit 320 ms statt 240 ms Vorlauf.
+
+## Spektrum, Favoriten und Aufnahmen
+
+Unter **Erweitert → Spektrum** markiert ein Klick einen Messpunkt. Strg + Klick wählt die stärkste Spitze in der Nähe. Ein Doppelklick übernimmt die Frequenz und beendet den Scan. Das Mausrad zoomt, die mittlere Maustaste setzt den Ausschnitt zurück. Mit Rechtsklick speicherst du einen Favoriten. **Favoriten** verwaltet Namen und importiert oder exportiert JSON-Dateien. Beim Import bleiben vorhandene Namen erhalten.
+
+**Autopegel** passt die vertikale Skala und die Wasserfallfarben an. Ausschalten hält den Bereich fest. **Glätten** beeinflusst nur die Kurve. Der Wasserfall zeigt bis zu 90 Läufe, die neuesten oben. **Diagnose** zeigt Rohwertstatistik und jeweils bis zu 150 Mess- und Aufnahmeereignisse und kann sie als Text speichern.
+
+**Aufnahmen** legt die Regeln für künftig gestartete WAV-Aufnahmen fest. Die Aufnahme selbst aktivierst du mit **WAV speichern**. Alle Filter und Grenzen sind zunächst aus. Digitale Stille bedeutet ausschließlich Nullwerte. Eine Mindestdauer verwirft auch kürzere Aufnahmen mit Ton. Für zusätzliche MP3-Dateien muss FFmpeg mit libmp3lame im Suchpfad liegen.
+
+Aktivierte Alters- und Speichergrenzen löschen nach Aufnahmeende ältere Dateien mit dem neuen Namensschema `voice_TD_` oder `rec_TD_` dauerhaft. WAV und MP3 zählen zusammen je Ordner. Die aktuelle Aufnahme bleibt auch bei Überschreitung erhalten. Frühere Dateinamen bleiben unberührt.
+
 ## Sprache: Deutsch und Englisch
 
 Oben rechts neben **Erweitert** kannst du zwischen **Deutsch** und
@@ -227,7 +245,7 @@ pip install pyinstaller
 Anschließend erzeugt folgender Befehl eine portable EXE-Datei:
 
 ```bash
-pyinstaller --onefile --windowed --name tetra-decode sdr_gui.py
+pyinstaller --onefile --windowed --icon tetra-decode.ico --add-data "VERSION:." --name tetra-decode sdr_gui.py
 ```
 
 Die Datei `tetra-decode.exe` findest du danach im Ordner `dist`.

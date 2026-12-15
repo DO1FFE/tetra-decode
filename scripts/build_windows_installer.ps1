@@ -161,12 +161,21 @@ function Baue-AppExe {
     Starte-Befehl -Programm $python -Argumente @('-m', 'pip', 'install', 'pyinstaller') `
         -Fehlertext 'PyInstaller konnte nicht installiert werden.'
 
+    $Versionsdatei = Join-Path $ProjektWurzel 'VERSION'
+    if ($Version) {
+        $Versionsordner = Join-Path $ProjektWurzel '.build\Programmversion'
+        New-Item -ItemType Directory -Force -Path $Versionsordner | Out-Null
+        $Versionsdatei = Join-Path $Versionsordner 'VERSION'
+        Set-Content -LiteralPath $Versionsdatei -Value $Version -Encoding ascii
+    }
     Schreibe-Schritt 'Baue portable EXE mit PyInstaller...'
     Starte-Befehl -Programm $python -Argumente @(
         '-m', 'PyInstaller',
         '--clean',
         '--onefile',
         '--windowed',
+        '--add-data', ("${Versionsdatei}:."),
+        '--icon', (Join-Path $ProjektWurzel 'tetra-decode.ico'),
         '--name', 'tetra-decode',
         (Join-Path $ProjektWurzel 'sdr_gui.py')
     ) -Fehlertext 'PyInstaller-Build ist fehlgeschlagen.'

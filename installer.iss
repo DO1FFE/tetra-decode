@@ -1,8 +1,10 @@
-; Inno-Setup-Skript für das komplette TETRA-Decode-Windows-Paket.
+﻿; Inno-Setup-Skript für das komplette TETRA-Decode-Windows-Paket.
 
 #define AppName "TETRA Decode"
 #ifndef AppVersion
-#define AppVersion "1.0.0"
+#define Versionsdatei FileOpen("VERSION")
+#define AppVersion FileRead(Versionsdatei)
+#expr FileClose(Versionsdatei)
 #endif
 #define AppPublisher "Erik Schauer"
 #define AppExeName "tetra-decode.exe"
@@ -38,6 +40,11 @@ OutputBaseFilename=TETRA-Decode-Windows-Alpha-DE-EN-Setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=tetra-decode.ico
+UninstallDisplayIcon={app}\tetra-funkmast.ico
+WizardSmallImageFile=setup-bilder\kopf.bmp
+WizardImageFile=setup-bilder\seite.bmp
+WizardImageStretch=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
@@ -91,6 +98,7 @@ german.NachinstallationFehler=Die Windows-Nachinstallation wurde mit Fehlern bee
 Name: "desktopicon"; Description: "{cm:Desktopsymbol}"; GroupDescription: "{cm:WeitereSymbole}"; Flags: checkedonce
 
 [Files]
+Source: "tetra-decode.ico"; DestDir: "{app}"; DestName: "tetra-funkmast.ico"; Flags: ignoreversion
 Source: "{#AppExeSource}"; DestDir: "{app}"; DestName: "{#AppExeName}"; Flags: ignoreversion
 Source: "README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "README.en.md"; DestDir: "{app}"; Flags: ignoreversion
@@ -109,8 +117,8 @@ Source: "installer_payload\zadig\zadig.exe"; DestDir: "{commonappdata}\tetra-dec
 Source: "installer_payload\gnuradio\*"; DestDir: "{commonappdata}\tetra-decode\gnuradio"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\tetra-funkmast.ico"; AppUserModelID: "ErikSchauer.TETRADecode"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\tetra-funkmast.ico"; AppUserModelID: "ErikSchauer.TETRADecode"; Tasks: desktopicon
 Name: "{autoprograms}\{cm:ZadigTreiber}"; Filename: "{commonappdata}\tetra-decode\zadig\zadig.exe"
 
 [Registry]

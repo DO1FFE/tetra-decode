@@ -5,6 +5,14 @@ from übersetzungen import aktuelle_sprache, anzeigetext
 
 
 _TEXTE = {
+    "Gefilterter Kanal · 256 Messpunkte": "Filtered channel · 256 samples",
+    "Warte auf Kanaldaten des Kanalfilters": "Waiting for channel filter data",
+    "Kein laufender Empfang": "Reception stopped",
+    "Kanalspektrum": "Channel spectrum",
+    "Frequenz derzeit nicht wählbar": "Frequency currently unavailable",
+    "Ohne PCM": "No PCM",
+    "Wiederauffüllen": "Refilling",
+    "Nr. · PCM-Abstand · Ohne PCM · Warteziel · Pufferziel (ms)": "No. · PCM interval · No PCM · Wait target · Buffer target (ms)",
     "Erweitert": "Advanced",
     "TETRA · Direktempfang": "TETRA · Direct reception",
     "Stick starten": "Start SDR",
