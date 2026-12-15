@@ -83,16 +83,16 @@ Source: "README.en.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "requirements.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "setup.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "install.ps1"; DestDir: "{app}"; Flags: ignoreversion
-Source: "scripts\*"; DestDir: "{app}\scripts"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "scripts\*"; DestDir: "{app}\scripts"; Excludes: "__pycache__\*,*.pyc"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "patches\*"; DestDir: "{app}\patches"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
-Source: "third_party\osmo-tetra\*"; DestDir: "{app}\third_party\osmo-tetra"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+Source: "third_party\osmo-tetra\*"; DestDir: "{app}\third_party\osmo-tetra"; Excludes: ".git,.git\*,__pycache__\*,*.pyc"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "installer_payload\wsl-audio-backend\tools\*"; DestDir: "{app}\tools"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "installer_payload\wsl-audio-backend\README.txt"; DestDir: "{app}\licenses\wsl-audio-backend"; Flags: ignoreversion
 Source: "installer_payload\wsl-audio-backend\licenses\*"; DestDir: "{app}\licenses\wsl-audio-backend"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "installer_payload\rtl-sdr\x64\*"; DestDir: "{commonappdata}\tetra-decode\rtl-sdr\x64"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "installer_payload\osmocom-tetra\*"; DestDir: "{commonappdata}\tetra-decode\osmocom-tetra"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "installer_payload\zadig\zadig.exe"; DestDir: "{commonappdata}\tetra-decode\zadig"; Flags: ignoreversion
-Source: "installer_payload\gnuradio\*"; DestDir: "{commonappdata}\tetra-decode\gnuradio"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+Source: "installer_payload\gnuradio\*"; DestDir: "{commonappdata}\tetra-decode\gnuradio"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"

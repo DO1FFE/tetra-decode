@@ -1,5 +1,7 @@
 # TETRA Decode
 
+[Windows download](https://tetra.do1ffe.de/) · Choose English next to Advanced. Start the SDR, choose a single frequency or scan range and click Start. Only receive transmissions you are authorized to access.
+
 [Deutsche Dokumentation](README.md)
 
 This German/English edition is an **alpha version**.

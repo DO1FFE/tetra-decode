@@ -9,6 +9,20 @@ import sys
 
 
 ENGLISCHE_TEXTE = {
+    "Unbekannt": "Unknown",
+    "Zuordnung": "Classification",
+    "Adresse": "Address",
+    "Sprechgruppe": "Talkgroup",
+    "Frequenz [MHz]": "Frequency [MHz]",
+    "Pegel [dB]": "Level [dB]",
+    "Noch keine Messung": "No measurements yet",
+    "Stärkste Messpunkte im aktuellen Spektrum": "Strongest readings in the current spectrum",
+    "Windows: Spitzenpegel je Messintervall (rtl_power -P).": "Windows: peak levels per measurement interval (rtl_power -P).",
+    "Spektrum beendet. Bitte SDR-Gerät und rtl_power prüfen.": "Spectrum stopped. Check the SDR device and rtl_power.",
+    "Warte auf laufende Aufgaben …": "Waiting for active tasks …",
+    "Noch keine Einträge": "No entries yet",
+    "Profil nicht lesbar. Änderungen werden bis zum Neustart nicht gespeichert.": "Cannot read profile. Changes will not be saved until restart.",
+    "Speichern fehlgeschlagen. Bitte Profil, Schreibrechte und Schlüsselbund prüfen.": "Save failed. Check your profile, write permissions and keyring.",
     "SDR-Scanner": "SDR Scanner",
     "Starten": "Start",
     "Stopp": "Stop",
@@ -37,6 +51,20 @@ ENGLISCHE_TEXTE = {
     "Dunkel": "Dark",
     "Design:": "Theme:",
     "Sprache:": "Language:",
+    "Liegt ein konstantes Referenzsignal mit {norm} dBm direkt am Stick an?\n"
+    "{kanal} · Verstärkung {wert:.1f} dB\n\n"
+    "Nur mit bekannter Eingangsleistung starten. Normaler Funkempfang ist ungeeignet. "
+    "Bei stabilem Pegel ersetzen 25 Messwerte den bisherigen Abgleich.":
+        "Is a steady {norm} dBm reference signal connected directly to the SDR?\n"
+        "{kanal} · Gain {wert:.1f} dB\n\n"
+        "Start only if the input power is known. Off-air signals are unsuitable. "
+        "If the level is stable, 25 readings will replace the previous calibration.",
+    "{kanal} · Tuner {wert:.1f} dB\n"
+    "Gemessenen Kanalpegel bei {norm} dBm am Eingang in dBFS eintragen.\n"
+    "Nur mit bekanntem Referenzsignal abgleichen. 0 setzt den Wert zurück.":
+        "{kanal} · Tuner {wert:.1f} dB\n"
+        "Enter the measured channel level in dBFS with a {norm} dBm input.\n"
+        "Use a known reference signal only. Enter 0 to reset the calibration.",
     "Sprache sofort ändern; laufende Scans und Dekodierungen bleiben erhalten.": "Change language immediately; running scans and decoding continue.",
     "Scheduler aktiv": "Enable scheduler",
     "Intervall (min):": "Interval (min):",
@@ -258,7 +286,7 @@ for _deutsch, _englisch in {
     "Dekoder gestoppt": "decoder stopped", "TETRA-Audio-Backend fehlt.": "TETRA audio backend missing.",
     "Backend gestartet, wartet auf unverschlüsselte Sprache.": "backend started, waiting for unencrypted speech.",
     "Backend gestartet, PCM wird wiedergegeben.": "backend started, playing PCM.",
-    "unverschlüsselte Sprache erkannt, PCM aktiv.": "unencrypted speech detected, PCM active.",
+    "Wiedergabe freigegeben, warte auf Audiodaten.": "playback enabled, waiting for audio data.",
     "verschlüsseltes Signal erkannt, PCM stumm.": "encrypted signal detected, PCM muted.",
     "Live-Backend konnte nicht gestartet werden.": "could not start live backend.",
     "WSL-tetra-rx für Audio fehlt.": "WSL-tetra-rx for audio is missing.",

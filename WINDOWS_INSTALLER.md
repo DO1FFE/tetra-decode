@@ -11,8 +11,8 @@ Auch die Desktop-Verknüpfungsoption und die eigenen Fehlermeldungen des
 Installers werden in der gewählten Sprache angezeigt. Die englische
 [Benutzerdokumentation](README.en.md) wird mit installiert.
 
-Die Anwendung hat eine eigene Sprachwahl unter **Einstellungen → Sprache**
-beziehungsweise **Settings → Language**. Sie speichert die Auswahl;
+Die Anwendung hat eine eigene Sprachwahl neben **Erweitert**
+beziehungsweise **Advanced**. Sie speichert die Auswahl.
 ohne gespeicherte Auswahl entscheidet die Systemsprache (Deutsch bei
 deutscher Systemsprache, sonst Englisch). Für einen englischen Start ist
 auch `tetra-decode.exe --language en` möglich. Die Installer-Sprachauswahl

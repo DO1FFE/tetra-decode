@@ -4,3 +4,4 @@ numpy
 pyaudio
 requests
 qdarkstyle
+keyring>=24; sys_platform != "win32"

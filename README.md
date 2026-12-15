@@ -1,5 +1,7 @@
 # TETRA Decode
 
+[Windows-Download und Anleitung](https://tetra.do1ffe.de/) · Stick starten, Einzelfrequenz oder Bereich wählen und auf **Starten** klicken. Nur für den berechtigten Empfang verwenden.
+
 [English documentation](README.en.md)
 
 Diese deutsch-englische Fassung ist eine **Alpha-Version**.
@@ -12,7 +14,7 @@ Zusätzliche Funktionen umfassen einen Scheduler für automatische Scan- und Dek
 
 ## Sprache: Deutsch und Englisch
 
-Unter **Einstellungen → Sprache** kannst du zwischen **Deutsch** und
+Oben rechts neben **Erweitert** kannst du zwischen **Deutsch** und
 **English** wechseln. Die Auswahl wird in `~/.tetra_gui_config.json`
 gespeichert. Ohne gespeicherte Auswahl startet die Oberfläche bei deutscher
 Systemsprache auf Deutsch, ansonsten auf Englisch.

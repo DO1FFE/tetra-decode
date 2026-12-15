@@ -104,6 +104,175 @@ class SprachwahlTests(unittest.TestCase):
 
 
 class OberflächeTests(unittest.TestCase):
+    def test_lange_audioanzeige_bei_parallelen_rufen(self):
+        fenster = self._neues_fenster()
+        fenster.schnellstart_einrichten()
+        s = fenster.schnell
+        s.takt.stop()
+        s.tabelle.setRowCount(100)
+        s.netzinfo.setText("262/257")
+        s.netzinfo.show()
+        s.empfangsanzeige.setText("CRC OK 113/138")
+        s.empfangsanzeige.show()
+        fenster.show()
+        puffer = self.gui.Audiopuffer()
+        puffer.unterläufe, puffer.treiber = 25, 14
+        puffer.letzte_lücke, puffer.längste_lücke = 346, 459
+        puffer.fehlende_bytes = 4780 * 16
+        for breite, höhe in ((1242, 818), (1024, 768), (1242, 818)):
+            fenster.resize(breite, höhe)
+            for index in (1, 0):
+                fenster.sprachwahl_oben.setCurrentIndex(index)
+                self.gui._direkt_setzen(s.tonqualität, puffer.anzeige()[0])
+                self.gui._direkt_setzen(s.sprecher, "\n".join(
+                    f"Ruf {nr} · Absender SSI 1234567 → Empfänger SSI 7654321" for nr in (1, 2)))
+                s.kanal.setText("SSI 1234567")
+                for _ in range(3):
+                    self.anwendung.processEvents()
+                for feld in (s.sprecher, s.tonqualität, s.kanal):
+                    self.assertGreaterEqual(feld.height(), feld.heightForWidth(feld.width()))
+                self.assertLess(s.tonqualität.geometry().bottom(), s.kanal.y())
+                self.assertGreaterEqual(s.tabelle.viewport().height(), 2 * s.tabelle.rowHeight(0))
+                self.assertLess(s.tabelle.viewport().height() % s.tabelle.rowHeight(0),
+                                s.tabelle.viewport().height() // s.tabelle.rowHeight(0))
+
+    def test_englischer_start_mit_kopfzeile(self):
+        with mock.patch.object(sys, "argv", ["programm", "--language", "en"]):
+            fenster = self._neues_fenster()
+            fenster.schnellstart_einrichten()
+        fenster.resize(1024, 768)
+        fenster.show()
+        self.anwendung.processEvents()
+        s = fenster.schnell
+        self.assertEqual(fenster.sprachwahl_oben.currentData(), "en")
+        self.assertEqual(s.stick.text(), "Start SDR")
+        self.assertEqual(s.status.text(), "Start the SDR first.")
+        self.assertEqual(s.sds_fenster.knopf.text(), "SDS messages")
+        self.assertIn("downlink", s.bereich.currentText())
+        self.assertIn("Prebuffer", s.tonqualität.text())
+        self.assertIn("Callback delay", s.tonqualität.toolTip())
+        self.assertLess(fenster.sprachwahl_oben.geometry().right(), fenster.erweitert.x())
+        self.assertGreater(fenster.sprachwahl_oben.x(), fenster.width() // 2)
+        fenster.erweitert.setChecked(True)
+        self.assertTrue(fenster.sprachwahl_oben.isVisible())
+        fenster.sprachwahl_oben.setCurrentIndex(0)
+        self.assertEqual(s.stick.text(), "Stick starten")
+        self.assertEqual(s.sds_fenster.knopf.text(), "SDS-Nachrichten")
+
+    def test_sprache_im_direktempfang(self):
+        fenster = self._neues_fenster()
+        fenster.schnellstart_einrichten()
+        s = fenster.schnell
+        s.ablage = str(self.profil / "Sprache.csv")
+        s.aktiv = True
+        s.frequenz.setValue(421.0375)
+        s.modus.setCurrentIndex(1)
+        bits = "001001000111" + f"{3:014b}" + "0"*21 + "100101" + f"{567:024b}" + "0"
+        s._sammeln(421037500, f"RESOURCE Encr=0 l2_len={len(bits)} Addr=SSI(123): {bits}", True)
+        s._anzeigen()
+        vorher = s.sprecher.text()
+        for dialog in (s.sds_fenster, fenster.sds_fenster):
+            dialog.aufnehmen("12:00 · ", "Kurznachricht von SSI 567 · „Ruf an alle Geräte 1,2“")
+        fenster.sprachwahl_oben.setCurrentIndex(1)
+        self.assertEqual(fenster.sprachwahl.currentData(), "en")
+        self.assertEqual(fenster.erweitert.text(), "Advanced")
+        self.assertEqual(s.modus.currentText(), "Single frequency")
+        self.assertEqual(s.frequenz.value(), 421.0375)
+        self.assertEqual(s.tabelle.horizontalHeaderItem(5).text(), "Network operator")
+        self.assertIn("Sender SSI 567 → Recipient SSI 123", s.sprecher.text())
+        self.assertIn("Incoming call", s.protokoll.toPlainText())
+        s.rohdaten.setChecked(True)
+        self.assertIn("Resource  ·  RESOURCE Encr=0", s.protokoll.toPlainText())
+        self.assertIn(bits, s.protokoll.toPlainText())
+        s.rohdaten.setChecked(False)
+        self.assertIn("Recipient SSI 123", s.rufeinträge[0].text())
+        self.assertEqual(s.meldungsfilter["netz"].text(), "Network messages to all devices")
+        self.assertIn("421.0375", s.tabelle.item(0, 0).text())
+        for dialog in (s.sds_fenster, fenster.sds_fenster):
+            self.assertEqual(dialog.windowTitle(), "SDS messages")
+            self.assertIn("Short message from SSI 567 · “Ruf an alle Geräte 1,2”",
+                          dialog.ansichten.widget(1).toPlainText())
+        s._fortschritt("Empfang · 421,0375 MHz · Einzelfrequenz")
+        self.assertEqual(s.status.text(), "Receiving · 421.0375 MHz · Single frequency")
+        fenster.sprachwahl.setCurrentIndex(0)
+        self.assertEqual(fenster.sprachwahl_oben.currentData(), "de")
+        self.assertEqual(s.sprecher.text(), vorher)
+        self.assertIn("Eingehender Ruf", s.protokoll.toPlainText())
+        self.assertTrue(s.aktiv)
+        s.stoppen()
+
+    def test_rufanzeige_im_direktempfang(self):
+        fenster = self._neues_fenster()
+        fenster.schnellstart_einrichten()
+        s = fenster.schnell
+        s.ablage = str(self.profil / "Ruf.csv")
+        s.aktiv = True
+        bits = "001001000111" + f"{3:014b}" + "0"*21 + "100101" + f"{567:024b}" + "0"
+        s._sammeln(421037500, f"RESOURCE Encr=0 l2_len={len(bits)} Addr=SSI(123): {bits}", True)
+        s._anzeigen()
+        self.assertIn("Absender SSI 567", s.sprecher.text())
+        self.assertIn("Empfänger SSI 123", s.sprecher.text())
+        self.assertTrue(s.rufliste.isEnabled())
+        self.assertIn("Absender SSI 567 → Empfänger SSI 123", s.rufeinträge[0].text())
+        self.assertEqual(sum(a.isVisible() for a in s.rufeinträge), 1)
+        s._zurücksetzen()
+        self.assertFalse(s.rufliste.isEnabled())
+        self.assertFalse(any(a.text() for a in s.rufeinträge))
+        self.assertNotIn("567", s.sprecher.text())
+        s.stoppen()
+
+    def test_audio_ohne_ereignisschleife(self):
+        import threading
+        dekoder = self.gui.TetraDecoder()
+        dekoder.direktton = True
+        puffer = dekoder.direktpuffer = self.gui.Audiopuffer()
+        daten = b"\x00\x01" * 480
+        empfangen = []
+        dekoder.audio.connect(empfangen.append, self.gui.QtCore.Qt.QueuedConnection)
+        def liefern():
+            for _ in range(4):
+                dekoder._pcm_weitergeben(daten)
+        arbeit = threading.Thread(target=liefern)
+        arbeit.start()
+        arbeit.join(2)
+        self.assertFalse(arbeit.is_alive())
+        self.assertEqual(empfangen, [])
+        with mock.patch("audiopuffer.time.monotonic", return_value=puffer.beginn + .25):
+            self.assertEqual(puffer.abholen(1920), daten * 4)
+        dekoder.direktpuffer = None
+        liefern()
+        self.anwendung.processEvents()
+        self.assertEqual(empfangen, [])
+        self.assertEqual(puffer.pegel()[2:], (256, 256))
+        dekoder.direktton = False
+        liefern()
+        self.anwendung.processEvents()
+        self.assertEqual(empfangen, [daten] * 4)
+        self.assertFalse(puffer.daten)
+
+    def test_empfangsqualität(self):
+        messung = self.gui.Empfangsqualität()
+        with mock.patch.object(self.gui.time, "monotonic", return_value=0) as uhr:
+            messung.erfassen("TMV-UNITDATA.ind CRC=1")
+            messung.erfassen("CRC COMP: 0x0000 UNKNOWN")
+            self.assertIn("keine CRC", messung.anzeige())
+            messung.erfassen("CRC COMP: 0x1d0f OK")
+            self.assertIn("100,0 %", messung.anzeige())
+            uhr.return_value = 1
+            messung.erfassen("CRC COMP: 0xABCD WRONG")
+            self.assertIn("50,0 % · CRC OK 1/2", messung.anzeige())
+            uhr.return_value = 5
+            self.assertIn("0,0 % · CRC OK 0/1", messung.anzeige())
+            uhr.return_value = 6
+            self.assertIn("keine CRC", messung.anzeige())
+
+    def test_live_blockgröße(self):
+        dekoder = self.gui.TetraDecoder()
+        self.assertNotIn("-b", dekoder._rtl_sdr_cmd(421037500))
+        befehl = dekoder._rtl_sdr_cmd(421037500, live_audio=True)
+        self.assertEqual(befehl[befehl.index("-b") + 1], "65536")
+        self.assertEqual(befehl[-1], "-")
+
     @classmethod
     def setUpClass(cls):
         cls.umgebung = ExitStack()
@@ -133,6 +302,7 @@ class OberflächeTests(unittest.TestCase):
 
     def setUp(self):
         self.sperren = ExitStack()
+        (self.profil / "TetraScans" / "Bereichssuche.json").unlink(missing_ok=True)
         self.addCleanup(self.sperren.close)
         self.addCleanup(texte.sprache_festlegen, "de")
         texte.sprache_festlegen("de")
@@ -194,6 +364,370 @@ class OberflächeTests(unittest.TestCase):
         self.anwendung.processEvents()
         return fenster
 
+    def test_sds_fenster(self):
+        from test_meldungstext import sds
+        haupt = self._neues_fenster()
+        dialog = haupt.sds_fenster
+        nachricht = sds(bytes([2, 1]) + "Grüße".encode("latin1"))
+        haupt._append_tetra(nachricht)
+        dialog.knopf.click()
+        self.assertTrue(dialog.isVisible())
+        self.assertIn("Grüße", dialog.ansichten.currentWidget().toPlainText())
+        dialog.close()
+        haupt._append_tetra(sds(bytes([99, 1, 2])))
+        haupt._append_tetra("CRC=0 " + nachricht)
+        haupt._append_tetra(nachricht.replace("Encr=0", "Encr=1"))
+        dialog.knopf.click()
+        self.assertEqual(dialog.ansichten.currentWidget().blockCount(), 2)
+        dialog.nur_text.click()
+        self.assertEqual(dialog.ansichten.currentWidget().blockCount(), 1)
+        dialog.leeren()
+        self.assertFalse(dialog.ansichten.currentWidget().toPlainText())
+
+    def test_sds_empfangsformate(self):
+        from test_meldungstext import rahmen
+        haupt = self._neues_fenster()
+        dialog = haupt.sds_fenster
+        for länge, kopf, erwartet in (
+            (81, "03", "Protokoll 3 · 81 Bit"),
+            (84, "0A 00", "LIP-Kurzpositionsbericht"),
+            (120, "C0 00 FF", "Referenz 255 · 96 Bit Nutzdaten"),
+            (72, "C0 00 00", "Referenz 0 · 48 Bit Nutzdaten"),
+        ):
+            daten = "".join(f"{wert:08b}" for wert in bytes.fromhex(kopf))
+            bits = "00011" + "01001111" + "01" + f"{42:024b}11{länge:011b}"
+            zeile = rahmen(bits + daten.ljust(länge, "0") + "0")
+            haupt._append_tetra(zeile)
+            self.assertIn(erwartet, dialog.ansichten.widget(0).toPlainText())
+            haupt._append_tetra("CRC=0 " + zeile)
+            haupt._append_tetra(zeile.replace("Encr=0", "Encr=1"))
+        self.assertEqual(dialog.ansichten.widget(0).blockCount(), 4)
+        self.assertFalse(dialog.ansichten.widget(1).toPlainText())
+
+    def test_schnellstart_kennungen(self):
+        lesen = self.gui.empfangskennungen
+        self.assertEqual(lesen("RESOURCE Encr=0 Addr=SSI(16777215)"), {("Rundruf", "16777215")})
+        self.assertEqual(lesen("GSSI=04001105 ISSI=02001082"), {("GSSI", "4001105"), ("ISSI", "2001082")})
+        self.assertFalse(lesen("CRC=0 SSI=123"))
+        self.assertFalse(lesen("RESOURCE Encr=1 Addr=SSI(123)"))
+        self.assertEqual(lesen("MCC 262 MNC 108"), {("MCC", "262"), ("MNC", "108")})
+        self.assertFalse(lesen("MNC 1101100"))
+
+    def test_schnellstart_ablage_und_wechsel(self):
+        fenster = self._neues_fenster()
+        fenster.schnellstart_einrichten()
+        s = fenster.schnell
+        self.assertFalse(s.knopf.isEnabled())
+        with tempfile.TemporaryDirectory() as ordner:
+            s.ablage = str(Path(ordner) / "Test.csv")
+            for hz in (425387500, 425387500, 428387500):
+                s._sammeln(hz, "RESOURCE Encr=0 Addr=SSI(123)", True)
+            s._anzeigen()
+            self.assertEqual(s.tabelle.rowCount(), 2)
+            self.assertIn("425387500;SSI;123;2;", Path(s.ablage).read_text(encoding="utf-8-sig"))
+            self.assertIn("Funkressource an SSI 123", s.protokoll.toPlainText())
+            s.rohdaten.click()
+            self.assertIn("RESOURCE Encr=0", s.protokoll.toPlainText())
+            s.rohdaten.click()
+            self.assertNotIn("RESOURCE Encr=0", s.protokoll.toPlainText())
+            self.assertIn("SSI 123", s.kanal.text())
+            s.stoppen()
+            self.assertNotIn("123", s.kanal.text())
+            self.assertEqual(s.tabelle.rowCount(), 2)
+
+    def test_netzinhaber_je_frequenz(self):
+        fenster = self._neues_fenster()
+        fenster.schnellstart_einrichten()
+        s = fenster.schnell
+        hz = 421037500
+        zeile = f"TMB-SAP SYNC MCC {262:010b}(262) MNC {257:014b}(257)"
+        self.assertEqual(self.gui.empfangskennungen(zeile), {("MCC", "262"), ("MNC", "257")})
+        self.assertIsNone(self.gui.netzkennung(zeile.replace("(257)", "(108)")))
+        with tempfile.TemporaryDirectory() as ordner:
+            s.ablage = str(Path(ordner) / "Netz.csv")
+            s._sammeln(hz, "SSI=123", True)
+            s._sammeln(hz, "CRC=0 " + zeile, True)
+            s._sammeln(hz, zeile, True)
+            s._sammeln(hz, zeile, True)
+            s._anzeigen()
+            self.assertNotIn("Rheinbahn", s._netztext(hz))
+            self.assertEqual(s.unternehmen.count(), 1)
+            s._sammeln(hz, zeile, True)
+            s._anzeigen()
+            self.assertIn("Rheinbahn AG", s.tabelle.item(0, 5).text())
+            self.assertNotIn("Rheinbahn", s._netztext(425387500))
+            self.assertIn("262/257", Path(s.ablage).read_text(encoding="utf-8-sig"))
+            s.modus.setCurrentIndex(1)
+            s.unternehmen.setCurrentIndex(1)
+            self.assertEqual(s.frequenz.value(), 421.0375)
+            s._netz_merken(hz, (262, 9999), {"xlate_hz": 12500})
+            s._netz_merken(425387500, (262, 257), None)
+            self.assertEqual(s.unternehmen.count(), 3)
+            self.assertEqual(s.unternehmen.currentData(), hz)
+            self.assertIn("Rheinbahn AG", s.unternehmen.currentText())
+            self.assertIn("Inhaber unbekannt", s.unternehmen.currentText())
+            with mock.patch.object(s, "_weiter"):
+                s._umschalten()
+                self.assertEqual(s.warteschlange, [{"frequency_hz": hz, "xlate_hz": 12500}])
+                self.assertEqual(s.unternehmen.currentData(), hz)
+                self.assertFalse(s.netze)
+                s.aktiv = False
+            s.frequenz.setValue(422)
+            self.assertEqual(s.unternehmen.currentIndex(), 0)
+
+    def test_bereichssuche_nach_neustart(self):
+        def öffnen():
+            fenster = self._neues_fenster()
+            fenster.schnellstart_einrichten()
+            return fenster.schnell
+
+        s = öffnen()
+        hz = 421037500
+        s.aktiv = True
+        s.bestätigt = set()
+        s.warteschlange = []
+        zeile = f"TMB-SAP SYNC MCC {262:010b}(262) MNC {257:014b}(257)"
+        s._kandidat({"confirmed": True, "frequency_hz": hz, "iq_mode": "conjugate",
+                     "lines": [zeile] * 3 + ["SSI=123"]})
+        s._kandidat({"confirmed": True, "frequency_hz": hz + 25000})
+        s.stoppen()
+        s.einzeln = True
+        s._sammeln(hz, "SSI=123", True)
+        s.stoppen()
+        neu = öffnen()
+        self.assertEqual(neu.unternehmen.count(), 3)
+        neu.unternehmen.setCurrentIndex(neu.unternehmen.findData(hz))
+        self.assertIn("Rheinbahn AG", neu.unternehmen.currentText())
+        self.assertEqual(neu.frequenz.value(), 421.0375)
+        self.assertEqual(neu.empfangsprofile[hz]["iq_mode"], "conjugate")
+        self.assertEqual(neu.daten[hz, "SSI", "123"][0], 1)
+        self.assertEqual(neu.tabelle.rowCount(), 3)
+        self.assertFalse(neu.aktiv)
+        self.assertFalse(neu.netze)
+
+    def test_s_meter_skala(self):
+        skala = self.gui.SMeter()
+        for wert, erwartet in ((None, "—"), (-90, "< S1"), (-88, "S1"), (-64, "S5"),
+                               (-43, "S8,5"), (-40, "S9"), (-20, "S9 +20 dB"), (0, "S9 +40 dB")):
+            self.assertEqual(skala.messen(wert), erwartet)
+        self.assertEqual(skala.messen(-32, -32), "S9")
+        for breite in (170, 350, 720):
+            skala.resize(breite, skala.height())
+            self.assertFalse(skala.grab().isNull())
+
+    def test_tunerstufen_und_pegel(self):
+        stufen = self.gui._parse_gain_values_from_rtl_test(
+            "Supported gain values (4): 0.0 32.8 40.2 49.6\nSampling at 2000000 S/s.")
+        self.assertEqual(stufen, [0, 32.8, 40.2, 49.6])
+        fenster = self._neues_fenster()
+        fenster.config["gain"] = 32.8
+        fenster.schnellstart_einrichten()
+        s = fenster.schnell
+        s.prüfung = mock.Mock(bereit=True, stufen=stufen[1:])
+        s.index = 0
+        s.prüfung.isRunning.return_value = False
+        s._bereit()
+        self.assertFalse(s.stufenwahl.isEnabled())
+        self.assertEqual(s.stufenwahl.currentData(), 40.2)
+        s.aktiv = True
+        s.gain = 32.8
+        s.hz = 425387500
+        s.sendertext = "425,3875 MHz"
+        s.dekoder = self.gui.TetraDecoder()
+        s.dekoder.pegel.connect(s._pegel)
+        s.dekoder.pegel.emit(-36.25)
+        self.assertEqual(s.balken.value(), -36)
+        self.assertIn("dBFS", s.pegelwert.text())
+        self.assertIn("relativ", s.s_wert.text())
+        with mock.patch.object(self.gui.QtWidgets.QInputDialog, "getDouble", return_value=(-36.2, True)):
+            s.manuell.trigger()
+        dialog = self.gui.QtWidgets.QMessageBox
+        profil = s._messprofil()
+        referenzen = fenster.config["s9_referenzen"]
+        with mock.patch.object(dialog, "question", return_value=dialog.Yes):
+            s.automatik.trigger()
+            for wert in [-38.0] * 24 + [-34.0]:
+                s.dekoder.pegel.emit(wert)
+            self.assertEqual(referenzen[profil], -36.2)
+            self.assertIsNone(s.messreihe)
+            s.automatik.trigger()
+            s.hz += 12500
+            s.dekoder.pegel.emit(-38)
+            self.assertIsNone(s.messreihe)
+            s.hz -= 12500
+            s.automatik.trigger()
+            for wert in [-36.5] * 12 + [-36.3] * 12:
+                s.dekoder.pegel.emit(wert)
+            self.assertEqual(referenzen[profil], -36.2)
+            s.dekoder.pegel.emit(-36.4)
+            self.assertEqual(referenzen[profil], -36.4)
+            self.assertTrue(s.manuell.isEnabled())
+            self.assertEqual(s.s_wert.text(), "S-Meter\nS9")
+            s.automatik.trigger()
+            s.automatik.trigger()
+            self.assertIsNone(s.messreihe)
+            for wert in [-1.0, float("nan"), -120.0]:
+                s.automatik.trigger()
+                s.dekoder.pegel.emit(wert)
+                self.assertIsNone(s.messreihe)
+            s.automatik.trigger()
+            s.pegelzeit -= 3
+            s.dekoder.pegel.emit(-37)
+            self.assertIsNone(s.messreihe)
+            self.assertEqual(referenzen[profil], -36.4)
+        with mock.patch.object(dialog, "question", return_value=dialog.No):
+            s.automatik.trigger()
+            self.assertIsNone(s.messreihe)
+        s.dekoder.pegel.emit(-36.2)
+        self.assertEqual(s.s_wert.text(), "S-Meter\nS9")
+        s.hz += 12500
+        s.dekoder.pegel.emit(-36.2)
+        self.assertIn("relativ", s.s_wert.text())
+        s.hz -= 12500
+        s.pegelzeit -= 3
+        s._anzeigen()
+        self.assertEqual(s.pegelwert.text(), "— dBFS")
+        s.eintrag = {"frequency_hz": 425387500}
+        s.warteschlange = []
+        with mock.patch.object(s, "_weiter") as wechsel:
+            s.verstärker.click()
+            self.assertEqual(s.gain, 40.2)
+            self.assertTrue(s.stufenwahl.isEnabled())
+            self.assertEqual(s.warteschlange.pop(), s.eintrag)
+            s.tuner_agc.click()
+            self.assertTrue(fenster.config["tuner_agc"])
+            s.dekoder.pegel.emit(-36.2)
+            self.assertFalse(s.abgleich.isEnabled())
+            self.assertIn("relativ", s.s_wert.text())
+            self.assertEqual(s.gain, 0)
+            self.assertFalse(s.stufenwahl.isEnabled())
+            self.assertFalse(s.verstärker.isEnabled())
+            self.assertEqual(s.warteschlange.pop(), s.eintrag)
+            s.dekoder.gain = s.gain
+            befehl = s.dekoder._rtl_sdr_cmd(425387500)
+            self.assertEqual(float(befehl[befehl.index("-g") + 1]), 0)
+            self.assertNotIn("-g", self.gui._spektrumbefehl(420e6, 430e6, 12500, 0, s.gain, 0))
+            s.tuner_agc.click()
+            self.assertFalse(fenster.config["tuner_agc"])
+            self.assertEqual(s.gain, 40.2)
+            self.assertTrue(s.stufenwahl.isEnabled())
+            s.verstärker.click()
+            self.assertEqual(s.gain, 32.8)
+            self.assertEqual(wechsel.call_count, 4)
+        s.stoppen()
+
+    def test_ausblenden_nur_im_protokoll(self):
+        fenster = self._neues_fenster()
+        fenster.schnellstart_einrichten()
+        s = fenster.schnell
+        hz = 421037500
+        netz = "RESOURCE Encr=0 l2_len=10 Addr=SSI(16777215): 0010101010"
+        quittung = "RESOURCE Encr=0 l2_len=5 Addr=SSI(123): 00110"
+        with tempfile.TemporaryDirectory() as ordner:
+            s.ablage = str(Path(ordner) / "Test.csv")
+            for zeile in (netz, quittung, netz.replace("16777215", "123")):
+                s._sammeln(hz, zeile, True)
+            s._anzeigen()
+            self.assertIn("an alle Geräte", s.protokoll.toPlainText())
+            s.meldungsfilter["netz"].trigger()
+            self.assertNotIn("an alle Geräte", s.protokoll.toPlainText())
+            self.assertIn("Netzinformation an SSI 123", s.protokoll.toPlainText())
+            self.assertIn("Empfangsbestätigung", s.protokoll.toPlainText())
+            s.rohdaten.click()
+            vorher = s.protokoll.toPlainText()
+            self.assertNotIn("16777215", vorher)
+            s._sammeln(hz, netz, True)
+            s._anzeigen()
+            self.assertEqual(vorher, s.protokoll.toPlainText())
+            self.assertEqual(s.daten[hz, "Rundruf", "16777215"][0], 2)
+            self.assertFalse(s.auswahl)
+            s.meldungsfilter["quittung"].trigger()
+            self.assertNotIn("00110", s.protokoll.toPlainText())
+            self.assertEqual(fenster.config["ausgeblendete_meldungen"], ["netz", "quittung"])
+            s.alles_zeigen.trigger()
+            self.assertEqual(s.protokoll.toPlainText().count("16777215"), 2)
+            self.assertFalse(s.verborgen)
+
+    def test_kennungsfilter_und_audio(self):
+        fenster = self._neues_fenster()
+        fenster.schnellstart_einrichten()
+        s = fenster.schnell
+        qt = self.gui.QtCore.Qt
+        hz = 425387500
+        with tempfile.TemporaryDirectory() as ordner:
+            s.ablage = str(Path(ordner) / "Test.csv")
+            for nummer in [12, 123, 1234]:
+                s._sammeln(hz, f"SSI={nummer}", True)
+            s._anzeigen()
+            s.tabelle.selectRow(0)
+            self.assertFalse(s.auswahl)
+            s.aktiv = True
+            with mock.patch.object(s.spieler, "start", return_value=True), mock.patch.object(
+                    s.spieler, "process", return_value=True) as ausgabe:
+                s._ton(b"\x00\x01")
+                ausgabe.assert_called_once()
+                for reihe in (0, 1):
+                    s.liste.item(reihe).setCheckState(qt.Checked)
+                self.assertEqual(len(s.auswahl), 2)
+                s._ton(b"\x00\x01")
+                ausgabe.assert_called_once()
+                for nummer in [12, 123, 1234]:
+                    s._sammeln(hz, f"SSI={nummer}", True)
+                s._sammeln(hz+10000, "SSI=12", True)
+                s._sammeln(hz, "GSSI=12", True)
+                s._anzeigen()
+                self.assertEqual([x[0] for x in s.daten.values()], [2, 2, 1, 1])
+                self.assertEqual(s.liste.count(), 4)
+                self.assertEqual(s.tabelle.columnCount(), 6)
+                s.suchtext.setText("1234")
+                self.assertTrue(s.liste.item(0).isHidden())
+                self.assertFalse(s.liste.item(2).isHidden())
+                s._sammeln(hz, "D-SDS SSI=12 Text=Grüße", True)
+                s._sammeln(hz, "D-SDS SSI=1234 Text=Anderes", True)
+                s._sammeln(hz, "D-SDS Encr=1 SSI=12 Text=Gesperrt", True)
+                s._anzeigen()
+                protokoll = s.protokoll.toPlainText()
+                self.assertIn("Grüße", protokoll)
+                self.assertNotIn("Anderes", protokoll)
+                self.assertNotIn("Gesperrt", protokoll)
+                self.assertNotIn("Grüße", Path(s.ablage).read_text(encoding="utf-8-sig"))
+                s.alle.click()
+                self.assertFalse(s.auswahl)
+                s._ton(b"\x00\x01")
+                self.assertEqual(ausgabe.call_count, 2)
+                s.stoppen()
+
+    def test_protokolle_folgen_letzter_meldung(self):
+        fenster = self._neues_fenster()
+        fenster.schnellstart_einrichten()
+        fenster.resize(1242, 807)
+        fenster.show()
+        self.anwendung.processEvents()
+        s = fenster.schnell
+        with tempfile.TemporaryDirectory() as ordner:
+            s.ablage = str(Path(ordner) / "Protokoll.csv")
+            for nummer in range(1, 150):
+                s._sammeln(425387500, f"SSI={nummer}", True)
+            s._anzeigen()
+            self.anwendung.processEvents()
+            self.assertIn("SSI 149", s.letzte.text())
+            for zeile in (147, 148):
+                self.assertTrue(s.tabelle.viewport().rect().contains(
+                    s.tabelle.visualItemRect(s.tabelle.item(zeile, 0))))
+            s._sammeln(425387500, "SSI=1", True)
+            s._anzeigen()
+            self.assertIn("SSI 1 · 2 Meldungen", s.letzte.text())
+            self.assertEqual(s.tabelle.verticalScrollBar().value(), 0)
+        fenster.erweitert.setChecked(True)
+        fenster.tabs.setCurrentIndex(7)
+        self.anwendung.processEvents()
+        fenster.log.appendPlainText("Zeile\n" * 250)
+        leiste = fenster.log.verticalScrollBar()
+        leiste.setValue(0)
+        fenster._append_plain_text(fenster.log, "Ende")
+        self.assertGreater(leiste.maximum(), 0)
+        self.assertEqual(leiste.value(), leiste.maximum())
+
     def _sprache_wechseln(self, fenster, sprache):
         index = fenster.sprachwahl.findData(sprache)
         self.assertGreaterEqual(index, 0, "Die Sprachwahl muss stabile Sprachcodes enthalten.")
@@ -204,7 +738,7 @@ class OberflächeTests(unittest.TestCase):
     def test_beschriftungen_tabellen_achsen_und_footer(self):
         fenster = self._neues_fenster()
         self.assertEqual(fenster.tabs.tabText(0), "Übersicht")
-        self.assertEqual(fenster.canvas.ax.get_xlabel(), "Frequenz [Hz]")
+        self.assertEqual(fenster.canvas.ax.get_xlabel(), "Frequenz [MHz]")
         self._sprache_wechseln(fenster, "en")
         self.assertEqual(fenster.tabs.tabText(0), "Overview")
         self.assertEqual(fenster.tabs.tabText(6), "Settings")
@@ -213,14 +747,14 @@ class OberflächeTests(unittest.TestCase):
         self.assertEqual(fenster.overview_channel_table.horizontalHeaderItem(0).text(), "Frequency")
         self.assertEqual(fenster.talkgroup_table.horizontalHeaderItem(3).text(), "Hits")
         self.assertEqual(fenster.decoder_data_table.horizontalHeaderItem(3).text(), "Content")
-        self.assertEqual(fenster.canvas.ax.get_xlabel(), "Frequency [Hz]")
-        self.assertEqual(fenster.canvas.ax.get_ylabel(), "Power [dB]")
+        self.assertEqual(fenster.canvas.ax.get_xlabel(), "Frequency [MHz]")
+        self.assertEqual(fenster.canvas.ax.get_ylabel(), "Level [dB]")
         self.assertIn("Erik Schauer, do1ffe@darc.de", fenster.footer_label.text())
         self.assertIn("©", fenster.footer_label.text())
         self._sprache_wechseln(fenster, "de")
         self.assertEqual(fenster.tabs.tabText(0), "Übersicht")
         self.assertEqual(fenster.start_btn.text(), "Starten")
-        self.assertEqual(fenster.canvas.ax.get_xlabel(), "Frequenz [Hz]")
+        self.assertEqual(fenster.canvas.ax.get_xlabel(), "Frequenz [MHz]")
 
     def test_benutzereingaben_auswahl_und_aktive_objekte_bleiben_erhalten(self):
         fenster = self._neues_fenster()
@@ -400,6 +934,234 @@ class OberflächeTests(unittest.TestCase):
             self.assertLessEqual(len(eintrag.text()), 12)
             self.assertTrue(eintrag.text().startswith("Prüfung"))
             self.assertEqual(eintrag.toolTip(), rohtext)
+
+
+    def test_teilbänder_und_gemeinsamer_randpunkt(self):
+        lauf = self.gui.Spektrumlauf(430000000)
+        self.assertIsNone(lauf.ergänzen("a,b,420000000,425000000,2500000,1,-20,-10,-15"))
+        f, p = lauf.ergänzen("a,b,425000000,430000000,2500000,1,-25,-30,-24")
+        self.assertEqual(list(f / 1e6), [420, 422.5, 425, 427.5, 430])
+        self.assertEqual(list(p), [-20, -10, -15, -30, -24])
+
+    def test_spitzenwert_und_dezimalkomma(self):
+        w = self._neues_fenster()
+        self.assertFalse(w.save_png_btn.isEnabled())
+        w._update_scan_results(self.gui.np.array([421e6, 425.5e6]), self.gui.np.array([-42., -24.8]))
+        self.assertTrue(w.save_png_btn.isEnabled())
+        self.assertIn("425,5000 MHz", w.freq_list.item(0).text())
+        self.assertEqual(w.canvas.wert.get_text(), w.freq_list.item(0).text())
+        self.assertNotIn(" - -", w.freq_list.item(0).text())
+        self._sprache_wechseln(w, "en")
+        self.assertIn("425.5000 MHz", w.freq_list.item(0).text())
+        w._update_scan_results(self.gui.np.array([422e6]), self.gui.np.array([-53.]))
+        self.assertEqual(w.freq_list.count(), 1)
+        self.assertIn("422.0000 MHz", w.canvas.wert.get_text())
+
+    def test_adressen_sind_nicht_automatisch_gruppen(self):
+        w = self._neues_fenster()
+        w.parse_talkgroups("Addr=SSI(12345)")
+        self.assertEqual(w.talkgroup_table.item(0, 5).text(), "Adresse")
+        w.parse_talkgroups("GSSI=12345")
+        self.assertEqual(w.talkgroup_table.item(0, 5).text(), "Sprechgruppe")
+        self._sprache_wechseln(w, "en")
+        self.assertEqual(w.talkgroup_table.item(0, 5).text(), "Talkgroup")
+
+    def test_windows_messreihe_mit_zwei_ausfällen(self):
+        felder = ["-41.25"] * 257
+        felder[1] = "-nan(ind)"
+        felder[153] = " -nan(ind)"
+        zeile = "Datum, Zeit, 98000000, 100000000, 7812.50, 32," + ",".join(felder)
+        daten = self.gui.TetraSignalSearchWorker._parse_rtl_power_line(zeile)
+        self.assertEqual(len(daten), 255)
+        self.assertEqual(daten[1], (98015625, -41.25))
+        self.assertEqual(daten[-1], (100000000, -41.25))
+
+    def test_leere_felder_und_unendliche_pegel(self):
+        daten = self.gui._leistungswerte("a,b,100,200,5,4,,NaN,-inf,inf,kaputt,-3.5,,0,")
+        self.assertEqual(daten, [(125, -3.5), (135, 0)])
+
+    def test_unbrauchbare_messungen(self):
+        for kopf in ("", "a,b,NaN,200,5", "a,b,100,200,0", "a,b,100,200,inf",
+                     "a,b,100,200,-5", "a,b,300,200,1", "a,b,100,defekt,1"):
+            with self.subTest(kopf=kopf):
+                self.assertEqual(self.gui._leistungswerte(kopf + ",4,-1"), [])
+        self.assertEqual(self.gui._leistungswerte("a,b,10,20,1,1,-nan(ind),-inf,"), [])
+
+    def test_rasterlücke_ändert_keinen_listeneintrag(self):
+        fenster = self._neues_fenster()
+        feld = self.gui.np.array
+        fenster._update_scan_results(feld([100, 120]), feld([-20, -40]))
+        fenster._update_scan_results(feld([100, 110, 120]), feld([-30, -10, -15]))
+        self.assertEqual(fenster.freq_list.count(), 3)
+        self.assertEqual(fenster.scan_results[100]["power"], -20)
+        self.assertEqual(fenster.scan_results[120]["power"], -15)
+
+    def test_scanner_überspringt_leere_zeile_und_wählt_echten_peak(self):
+        scanner = self.gui.SDRScanner("Test", gain=28)
+        spitzen = []
+        scanner.frequency_selected.connect(spitzen.append)
+        prozess = mock.Mock()
+        prozess.stdout = StringIO("a,b,100,200,5,4,NaN\na,b,100,200,5,4,-40,-nan(ind),-15\n")
+        scanner._running.set()
+        with mock.patch.object(self.gui.subprocess, "Popen", return_value=prozess), \
+                self.assertLogs("tetra", level="WARNING"):
+            scanner._scan(100, 200, 5)
+        self.assertEqual(spitzen, [110])
+        self.assertFalse(scanner._running.is_set())
+        self.assertTrue(prozess.stdout.closed)
+
+    def test_kein_zufallsspektrum_bei_gerätefehler(self):
+        scanner = self.gui.SDRScanner("Test", gain=28)
+        meldungen = []
+        scanner.scanfehler.connect(meldungen.append)
+        scanner._running.set()
+        with mock.patch.object(self.gui.subprocess, "Popen", side_effect=FileNotFoundError), \
+                self.assertLogs("tetra", level="ERROR"):
+            scanner._scan(100, 200, 5)
+        self.assertEqual(len(meldungen), 1)
+        self.assertFalse(scanner._running.is_set())
+
+    def test_frequenzgrenzen_und_geräteauswahl(self):
+        befehl = self.gui._spektrumbefehl(98125000, 99450000, 12500, 0, 28, 1)
+        self.assertIn("98125000:99450000:12500", befehl)
+        self.assertEqual(befehl[-3:], ["-d", "1", "-"])
+        self.assertEqual("-P" in befehl, sys.platform == "win32")
+
+    def test_suche_übernimmt_vollständige_zeilen_nach_zeitlimit(self):
+        suche = self.gui.TetraSignalSearchWorker([], gain=28)
+        suche._running.set()
+        prozess = mock.Mock()
+        prozess.communicate.side_effect = [
+            self.gui.subprocess.TimeoutExpired("rtl_power", 1),
+            ("a,b,100,200,5,4,-1,-nan(ind),-2\na,b,100,200,5,4,-3", None),
+        ]
+        with mock.patch.object(self.gui.subprocess, "Popen", return_value=prozess):
+            self.assertEqual(suche._scan_range(100, 200), [(100, -1), (110, -2)])
+        self.assertFalse(suche._procs)
+
+    def test_stopp_verhindert_späteren_neustart(self):
+        fenster = self._neues_fenster()
+        fenster.scheduler_enable_cb.setChecked(True)
+        fenster.startkalibrierung.start(1500)
+        with mock.patch.object(fenster, "start"), mock.patch.object(fenster, "start_decoding") as starten:
+            fenster.current_frequency = 100000000
+            fenster.run_scheduled_cycle()
+            self.assertTrue(fenster.phasenwechsel.isActive())
+            fenster.overview_stop_btn.click()
+            for timer in (fenster.phasenwechsel, fenster.zyklusende, fenster.scheduler_timer,
+                          fenster.startkalibrierung):
+                self.assertFalse(timer.isActive())
+            fenster._run_decode_phase()
+            starten.assert_not_called()
+
+    def test_zeitplan_bleibt_nach_regulärem_ende_aktiv(self):
+        fenster = self._neues_fenster()
+        fenster.scheduler_enable_cb.setChecked(True)
+        with mock.patch.object(fenster, "start") as starten:
+            fenster.run_scheduled_cycle()
+            fenster.run_scheduled_cycle()
+            starten.assert_called_once()
+            fenster.phasenwechsel.stop()
+            fenster._run_decode_phase()
+            self.assertTrue(fenster.zyklusende.isActive())
+            fenster._zyklus_beenden()
+            self.assertFalse(fenster.zyklusende.isActive())
+            self.assertTrue(fenster.scheduler_timer.isActive())
+
+    def test_fenstergröße_und_tokenfeld(self):
+        fenster = self._neues_fenster()
+        self.assertEqual(fenster.token_edit.echoMode(), self.gui.QtWidgets.QLineEdit.Password)
+        fenster.show()
+        for design in ("dark", "light"):
+            fenster.apply_theme(design)
+            for sprache in ("en", "de"):
+                self._sprache_wechseln(fenster, sprache)
+                fenster.resize(800, 600)
+                for index in range(fenster.tabs.count()):
+                    fenster.tabs.setCurrentIndex(index)
+                    self.anwendung.processEvents()
+                    self.assertLessEqual(fenster.width(), 800)
+                    self.assertLessEqual(fenster.height(), 600)
+                    self.assertTrue(fenster.tabs.currentWidget().widget().isVisible())
+
+    @unittest.skipUnless(os.name == "nt", "Windows-Datenschutz")
+    def test_token_verschlüsselt_und_löschbar(self):
+        pfad = Path(self.gui.CONFIG_FILE)
+        token = "Testwert-äöüß-12345"
+        pfad.write_text(json.dumps({"telegram_token": token}), encoding="utf-8")
+        self.assertTrue(self.gui.save_config(self.gui.load_config()))
+        self.assertNotIn("Testwert", pfad.read_text(encoding="utf-8"))
+        self.assertEqual(self.gui.load_config()["telegram_token"], token)
+        self.assertTrue(self.gui.save_config({"telegram_token": ""}))
+        self.assertNotIn("telegram_dpapi", self.gui.load_config())
+
+    def test_defektes_profil_bleibt_erhalten(self):
+        with mock.patch.object(self.gui, "CONFIG_FILE", str(self.profil / "defekt.json")):
+            pfad = Path(self.gui.CONFIG_FILE)
+            pfad.write_bytes(b"{")
+            with self.assertLogs("tetra", level="ERROR"):
+                self.assertEqual(self.gui.load_config(), {})
+                self.assertFalse(self.gui.save_config({}))
+            self.assertEqual(pfad.read_bytes(), b"{")
+
+    def test_schreibfehler_erhält_vorheriges_profil(self):
+        pfad = Path(self.gui.CONFIG_FILE)
+        vorher = pfad.read_bytes()
+        with mock.patch.object(os, "replace", side_effect=PermissionError), self.assertLogs("tetra"):
+            self.assertFalse(self.gui.save_config({"language": "en"}))
+        self.assertEqual(pfad.read_bytes(), vorher)
+
+    def test_verzögertes_beenden_ohne_erzwungenen_abbruch(self):
+        fenster = self._neues_fenster()
+        arbeiter = mock.Mock()
+        arbeiter.isRunning.return_value = True
+        arbeiter.wait.return_value = False
+        fenster.calibration_worker = arbeiter
+        self.assertFalse(fenster.stop_calibration(wait=True))
+        arbeiter.terminate.assert_not_called()
+        with mock.patch.object(self.gui.QtCore.QTimer, "singleShot") as verzögerung:
+            ereignis = self.gui.QtGui.QCloseEvent()
+            fenster.closeEvent(ereignis)
+            self.assertFalse(ereignis.isAccepted())
+            verzögerung.assert_called_once_with(250, fenster.close)
+        arbeiter.isRunning.return_value = False
+        self.assertTrue(fenster.close())
+
+    def test_schlüsselbund_bei_fehlgeschlagenem_profilwechsel(self):
+        profil = Path(self.gui.CONFIG_FILE)
+        vorher = profil.read_bytes()
+        schlüsselbund = mock.Mock()
+        schlüsselbund.get_password.return_value = "bisher"
+        werte = {"telegram_schlüssel": "alt", "telegram_token": "neu"}
+        modul = self.gui.einstellungen
+        with mock.patch.dict(sys.modules, {"keyring": schlüsselbund}), \
+                mock.patch.object(modul, "os", wraps=os) as system:
+            system.name = "posix"
+            system.replace.side_effect = PermissionError
+            with self.assertRaises(PermissionError):
+                modul.speichern(profil, werte)
+        kennung = schlüsselbund.set_password.call_args.args[1]
+        self.assertNotEqual(kennung, "alt")
+        schlüsselbund.delete_password.assert_called_once_with("tetra-decode", kennung)
+        self.assertEqual(profil.read_bytes(), vorher)
+        self.assertEqual(werte["telegram_schlüssel"], "alt")
+
+    def test_scheduler_deaktivieren_stoppt_aktiven_zyklus(self):
+        fenster = self._neues_fenster()
+        fenster.scheduler_enable_cb.setChecked(True)
+        with mock.patch.object(fenster, "start"):
+            fenster.run_scheduled_cycle()
+            fenster.scheduler_enable_cb.setChecked(False)
+            self.assertFalse(fenster.phasenwechsel.isActive())
+            self.assertFalse(fenster.scheduler_timer.isActive())
+
+    def test_telegram_mit_zeitlimit_ohne_token_im_fehlerprotokoll(self):
+        with mock.patch.object(self.gui.requests, "post",
+                               side_effect=self.gui.requests.Timeout("geheim")) as senden:
+            with self.assertLogs("tetra") as protokoll:
+                self.gui.MainWindow._telegram_senden("geheim", {})
+            self.assertEqual(senden.call_args.kwargs["timeout"], (3, 8))
+            self.assertNotIn("geheim", str(protokoll.output))
 
 
 if __name__ == "__main__":

@@ -5,15 +5,22 @@ import threading
 import shutil
 import argparse
 from collections import deque
+from audiopuffer import Audiopuffer
+from direktsprache import direkttext
 import logging
+import math
 from logging.handlers import TimedRotatingFileHandler
 from datetime import datetime
 import importlib
 import re
 import json
+from meldungstext import MELDUNGSARTEN, Rufanzeige, Telegrammfolgen, meldungsart, meldungstext
+from netzinhaber import NETZINHABER
+import csv
 import wave
 import time
 import tempfile
+import einstellungen
 import pkgutil
 import ctypes.util
 import shlex
@@ -77,6 +84,7 @@ if sys.platform.startswith("linux"):
 from PyQt5 import QtWidgets, QtCore, QtGui
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.figure import Figure
+from matplotlib.ticker import FuncFormatter, MaxNLocator
 import pyaudio
 
 
@@ -218,15 +226,17 @@ _GNURADIO_PYTHON_CACHE = None
 _WSL_OSMO_CACHE = None
 _WSL_AUDIO_BACKEND_CACHE = None
 
+_LIVE_IQ_BLOCK = 65536  # 16,384 ms bei 2 MS/s und zwei Bytes je IQ-Paar
 _RTL_U8_TO_COMPLEX64_SCRIPT = r"""
 import sys
 import os
 import numpy as np
 
 mode = os.environ.get("TETRA_IQ_MODE", "normal").strip().lower()
+blockgröße = int(os.environ.get("TETRA_IQ_BLOCK", "262144"))
 
 while True:
-    chunk = sys.stdin.buffer.read(262144)
+    chunk = sys.stdin.buffer.read(blockgröße)
     if not chunk:
         break
     if len(chunk) % 2:
@@ -251,6 +261,8 @@ while True:
 
 _TETRA_CHANNELIZER_SCRIPT = r"""
 import os
+import sys
+import numpy as np
 from gnuradio import gr, blocks, filter
 from gnuradio.filter import firdes
 
@@ -260,6 +272,24 @@ out_rate = float(os.environ.get("TETRA_OUT_RATE", "36000"))
 low_pass = float(os.environ.get("TETRA_LOW_PASS", "12500"))
 transition = float(os.environ.get("TETRA_TRANSITION", "2500"))
 xlate_hz = float(os.environ.get("TETRA_XLATE_HZ", "0"))
+
+
+class Kanalpegel(gr.sync_block):
+    def __init__(self):
+        gr.sync_block.__init__(self, name="Kanalpegel", in_sig=[np.complex64], out_sig=None)
+        self.anzahl = 0
+        self.summe = 0.0
+
+    def work(self, eingang, ausgang):
+        werte = eingang[0]
+        self.summe += float(np.vdot(werte, werte).real)
+        self.anzahl += len(werte)
+        if self.anzahl >= out_rate / 5:
+            pegel = 10 * np.log10(max(self.summe / self.anzahl, 1e-12))
+            print(f"PEGEL {pegel:.2f}", file=sys.stderr, flush=True)
+            self.anzahl = 0
+            self.summe = 0.0
+        return len(werte)
 
 
 class tetra_channelizer(gr.top_block):
@@ -277,6 +307,9 @@ class tetra_channelizer(gr.top_block):
         resampler = filter.mmse_resampler_cc(0, float(if_rate / out_rate))
         sink = blocks.file_descriptor_sink(gr.sizeof_gr_complex, 1)
         self.connect(source, xlate, resampler, sink)
+        if os.environ.get("TETRA_PEGEL") == "1":
+            self.messung = Kanalpegel()
+            self.connect(resampler, self.messung)
 
 
 tb = tetra_channelizer()
@@ -468,8 +501,8 @@ def _wsl_audio_ld_export(paths):
 
 def _wsl_tetra_audio_backend_available():
     global _WSL_AUDIO_BACKEND_CACHE
-    if _WSL_AUDIO_BACKEND_CACHE is not None:
-        return _WSL_AUDIO_BACKEND_CACHE
+    if _WSL_AUDIO_BACKEND_CACHE:
+        return True
     paths = _wsl_tetra_audio_backend_paths()
     if not paths:
         _WSL_AUDIO_BACKEND_CACHE = False
@@ -494,7 +527,8 @@ def _wsl_tetra_audio_backend_available():
             ["wsl.exe", "--", "bash", "-lc", check_cmd],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            timeout=8,
+            # Beim Kaltstart muss WSL zunächst die virtuelle Maschine hochfahren.
+            timeout=30,
             check=False,
             **_hidden_subprocess_kwargs(),
         )
@@ -775,8 +809,40 @@ def _decoder_line_type(line: str):
     return "Rohdaten"
 
 
+class Empfangsqualität:
+    """Nur echte CRC16-Prüfungen zählen, keine abgeleiteten MAC-Meldungen."""
+
+    muster = re.compile(r"\bCRC COMP:\s*0x[0-9a-fA-F]{4}\s+(OK|WRONG)\b")
+
+    def __init__(self):
+        self.blöcke = deque(maxlen=4096)
+        self.sperre = threading.Lock()
+
+    def erfassen(self, zeile):
+        if "CRC COMP:" not in zeile:
+            return
+        treffer = self.muster.search(zeile)
+        if treffer:
+            with self.sperre:
+                self.blöcke.append((time.monotonic(), treffer[1] == "OK"))
+
+    def anzeige(self):
+        with self.sperre:
+            grenze = time.monotonic() - 5
+            while self.blöcke and self.blöcke[0][0] <= grenze:
+                self.blöcke.popleft()
+            anzahl = len(self.blöcke)
+            gültig = sum(ok for _, ok in self.blöcke)
+        if not anzahl:
+            return "Empfangsqualität · keine CRC-Prüfungen in 5 s"
+        quote = f"{100 * gültig / anzahl:.1f}".replace(".", ",")
+        return f"Empfangsqualität · {quote} % · CRC OK {gültig}/{anzahl} · 5 s"
+
+
 def _decoder_line_for_ui(line: str) -> bool:
     text = line.strip()
+    if "MCC" in text and "MNC" in text:
+        return True
     if not text:
         return False
     if text.startswith("Audioausgabe:"):
@@ -1025,7 +1091,7 @@ def list_sdr_devices():
     return devices or [("RTL-SDR", 0)]
 
 
-def extract_talkgroup_ids(line: str):
+def extract_talkgroup_ids(line: str, *, nur_gruppen=False):
     muster = re.compile(
         r"\b(?:TGID|TG|GSSI|talkgroup|group)\s*[:=]?\s*(0x[0-9A-Fa-f]+|\d+)\b",
         re.IGNORECASE,
@@ -1038,6 +1104,8 @@ def extract_talkgroup_ids(line: str):
             ids.append(str(value))
         except ValueError:
             ids.append(raw)
+    if nur_gruppen:
+        return list(dict.fromkeys(ids))
     addr_muster = re.compile(
         r"\bAddr=(?:SSI|SMI|USSI|SSI\s+\+\s+Event\s+Label|"
         r"SMI\s+\+\s+Event\s+Label|SSI\s+\+\s+Usage\s+Marker)\("
@@ -1053,25 +1121,35 @@ def extract_talkgroup_ids(line: str):
             text = raw
         if text not in ids:
             ids.append(text)
-    return ids
+    return list(dict.fromkeys(ids))
+
+
+_ladefehler = set()
 
 
 def load_config():
-    if os.path.exists(CONFIG_FILE):
-        try:
-            with open(CONFIG_FILE, "r", encoding="utf-8") as fh:
-                return json.load(fh)
-        except Exception:
+    _ladefehler.discard(CONFIG_FILE)
+    try:
+        return einstellungen.laden(CONFIG_FILE)
+    except FileNotFoundError:
+        if not os.path.exists(CONFIG_FILE):
             return {}
+    except Exception as fehler:
+        logger.error("Profil nicht lesbar (%s)", type(fehler).__name__)
+    _ladefehler.add(CONFIG_FILE)
     return {}
 
 
 def save_config(cfg: dict):
+    if CONFIG_FILE in _ladefehler:
+        logger.error("Nicht lesbares Profil bleibt unverändert.")
+        return False
     try:
-        with open(CONFIG_FILE, "w", encoding="utf-8") as fh:
-            json.dump(cfg, fh, indent=2)
-    except Exception:
-        pass
+        einstellungen.speichern(CONFIG_FILE, cfg)
+        return True
+    except Exception as fehler:
+        logger.error("Profil konnte nicht gespeichert werden (%s)", type(fehler).__name__)
+        return False
 
 
 _MAX_GAIN_CACHE = None
@@ -1107,20 +1185,11 @@ def _parse_gain_argument(parser: argparse.ArgumentParser, value):
 
 
 def _parse_gain_values_from_rtl_test(output: str):
-    gains = []
-    in_section = False
-    for line in output.splitlines():
-        if re.search(r"gain values", line, re.IGNORECASE):
-            in_section = True
-        if in_section:
-            gains.extend(
-                float(value) for value in re.findall(r"-?\d+(?:\.\d+)?", line)
-            )
-            if not line.strip():
-                in_section = False
-        if in_section and re.search(r"sampling", line, re.IGNORECASE):
-            in_section = False
-    return sorted(set(gains))
+    # Weder die Anzahl der Stufen noch die Abtastrate sind Verstärkungswerte.
+    treffer = re.search(r"gain values[^:\n]*:\s*([-+.\d\s]+)", output, re.I)
+    if not treffer:
+        return []
+    return sorted({float(wert) for wert in re.findall(r"-?\d+(?:\.\d+)?", treffer[1])})
 
 
 def _ermittle_max_gain():
@@ -1151,10 +1220,10 @@ def _resolve_gain_value(setting):
     return float(normalized)
 
 
-def _available_gain_values():
+def _available_gain_values(index=0):
     try:
         out = subprocess.check_output(
-            ["rtl_test", "-t"],
+            ["rtl_test", "-d", str(index), "-t"],
             text=True,
             stderr=subprocess.STDOUT,
             timeout=5,
@@ -1609,8 +1678,8 @@ def _starte_cli_modus(fehlermeldung: str) -> None:
 
     device_name, device_id = _resolve_device(geraete, device_name, device_id)
 
-    if override_config:
-        save_config(config)
+    if override_config and not save_config(config):
+        print(anzeigetext("Speichern fehlgeschlagen. Bitte Profil, Schreibrechte und Schlüsselbund prüfen."), file=sys.stderr)
 
     app = QtCore.QCoreApplication([])
 
@@ -1666,6 +1735,7 @@ def _starte_cli_modus(fehlermeldung: str) -> None:
 
             self._scanner.spectrum_ready.connect(self._handle_spectrum)
             self._scanner.frequency_selected.connect(self._handle_frequency)
+            self._scanner.scanfehler.connect(lambda text: print(anzeigetext(text), file=sys.stderr))
             self._decoder.output.connect(self._handle_decoder_output)
             self._decoder.meldung.connect(lambda text: print(anzeigetext(text), flush=True))
             self._decoder.finished.connect(self._decoder_finished)
@@ -1704,6 +1774,8 @@ def _starte_cli_modus(fehlermeldung: str) -> None:
 
         @QtCore.pyqtSlot(float)
         def _handle_frequency(self, freq):
+            if self.sender() is self._scanner and not self._scanner._running.is_set():
+                return
             if self._manual_lock:
                 print(
                     anzeigetext(f"Automatische Frequenz ignoriert (Manuell aktiv): {freq/1e6:.3f} MHz"),
@@ -2349,11 +2421,86 @@ class CalibrationWorker(QtCore.QThread):
         )
 
 
+def _leistungswerte(zeile):
+    """Ungültige Felder überspringen, ohne nachfolgende Frequenzen zu verschieben."""
+    felder = zeile.strip().split(",")
+    if len(felder) < 7:
+        return []
+    try:
+        start, ende, schritt = map(float, felder[2:5])
+    except ValueError:
+        return []
+    if not (0 <= start < ende and schritt > 0 and math.isfinite(ende)
+            and math.isfinite(schritt)):
+        return []
+    werte = []
+    for index, feld in enumerate(felder[6:]):
+        try:
+            pegel = float(feld)
+        except ValueError:
+            # Auch Windows-Ausgaben wie -nan(ind) belegen einen Rasterplatz.
+            continue
+        frequenz = start + index * schritt
+        if math.isfinite(pegel) and math.isfinite(frequenz):
+            werte.append((frequenz, pegel))
+    return werte
+
+
+def _spektrumbefehl(start, ende, schritt, ppm, verstärkung, gerät):
+    befehl = ["rtl_power", "-p", str(ppm)]
+    # rtl_power wählt die Automatik ohne -g, rtl_sdr mit -g 0.
+    if verstärkung != 0:
+        befehl.extend(["-g", str(verstärkung)])
+    befehl.extend(["-f", f"{round(start)}:{round(ende)}:{int(schritt)}", "-i", "1"])
+    if sys.platform == "win32":
+        # Der Windows-Build erzeugt bei der Mittelung häufig -nan(ind).
+        befehl.append("-P")
+    if gerät is not None:
+        befehl.extend(["-d", str(gerät)])
+    return befehl + ["-"]
+
+
+class Spektrumlauf:
+    """Fasst die Teilbänder einer rtl_power-Messung in Frequenzreihenfolge zusammen."""
+
+    def __init__(self, ende):
+        self.ende = ende
+        self.punkte = {}
+        self.letzter_start = None
+
+    def ergänzen(self, zeile):
+        felder = zeile.split(",", 5)
+        if len(felder) < 6:
+            return
+        try:
+            start, ende, schritt = map(float, felder[2:5])
+        except ValueError:
+            return
+        if not (0 <= start < ende and 0 < schritt and math.isfinite(ende + schritt)):
+            return
+        if self.letzter_start is not None and start <= self.letzter_start:
+            self.punkte.clear()
+        self.letzter_start = start
+        for frequenz, pegel in _leistungswerte(zeile):
+            # Die Schrittweite ist in der CSV gerundet. Benachbarte Bänder
+            # teilen sich den Randpunkt, der daher nur einmal erscheinen darf.
+            if abs(frequenz - ende) < schritt / 2:
+                frequenz = ende
+            if frequenz <= self.ende:
+                self.punkte[frequenz] = max(pegel, self.punkte.get(frequenz, -math.inf))
+        if ende + schritt / 2 >= self.ende and self.punkte:
+            daten = np.asarray(sorted(self.punkte.items())).T
+            self.punkte.clear()
+            self.letzter_start = None
+            return daten
+
+
 class SDRScanner(QtCore.QObject):
     """Scannt einen Frequenzbereich mit rtl_power und sendet Spektrumsdaten."""
 
     spectrum_ready = QtCore.pyqtSignal(np.ndarray, np.ndarray)
     frequency_selected = QtCore.pyqtSignal(float)
+    scanfehler = QtCore.pyqtSignal(str)
 
     def __init__(self, device: str, ppm: int = 0, gain=None, parent=None):
         super().__init__(parent)
@@ -2377,75 +2524,51 @@ class SDRScanner(QtCore.QObject):
 
     def stop(self):
         self._running.clear()
-        if self._process:
-            self._process.terminate()
-            self._process = None
-        if self._thread:
-            self._thread.join(timeout=1)
-            self._thread = None
+        prozess = self._process
+        if prozess:
+            _terminate_process_list([prozess])
+        thread = self._thread
+        if thread and thread is not threading.current_thread():
+            thread.join(timeout=1)
+            if not thread.is_alive():
+                self._thread = None
 
     def _scan(self, f_start, f_end, bin_size):
-        gain_value = _resolve_gain_value(self.gain)
-        cmd = [
-            "rtl_power",
-            "-p", str(self.ppm),
-            "-g", str(gain_value),
-            f"-f{f_start/1e6:.0f}M:{f_end/1e6:.0f}M:{int(bin_size)}",
-            "-i", "1", "-"
-        ]
-        if self.device_id is not None:
-            cmd.extend(["-d", str(self.device_id)])
+        prozess = None
+        meldung = "Spektrum beendet. Bitte SDR-Gerät und rtl_power prüfen."
         try:
-            self._process = subprocess.Popen(cmd, stdout=subprocess.PIPE,
-                                             stderr=subprocess.DEVNULL,
-                                             text=True,
-                                             **_hidden_subprocess_kwargs())
-        except (FileNotFoundError, OSError):
-            # rtl_power nicht gefunden oder nicht startbar, Daten simulieren
-            self._simulate_scan(f_start, f_end, bin_size)
-            return
-
-        emitted_data = False
-        while self._running.is_set():
-            line = self._process.stdout.readline()
-            if not line:
-                break
-            parts = line.strip().split(',')
-            if len(parts) < 7:
-                continue
-            try:
-                # rtl_power gibt Startfrequenz (parts[2]), Schrittweite (parts[4]) und Leistungswerte aus
-                f0 = float(parts[2])
-                bin_hz = float(parts[4])
-                powers = np.array(list(map(float, parts[6:])))
-            except ValueError:
-                continue
-            if powers.size == 0:
-                continue
-            freqs = f0 + bin_hz * np.arange(len(powers))
-            self.spectrum_ready.emit(freqs, powers)
-            emitted_data = True
-            max_idx = np.argmax(powers)
-            self.frequency_selected.emit(freqs[max_idx])
-
-        should_simulate = self._running.is_set() and not emitted_data
-        if self._process:
-            if self._process.poll() is None:
-                self._process.terminate()
+            befehl = _spektrumbefehl(f_start, f_end, bin_size, self.ppm,
+                                      _resolve_gain_value(self.gain), self.device_id)
+            if not self._running.is_set():
+                return
+            prozess = subprocess.Popen(
+                befehl, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                text=True, errors="replace", **_hidden_subprocess_kwargs()
+            )
+            self._process = prozess
+            lauf = Spektrumlauf(f_end)
+            while self._running.is_set():
+                zeile = prozess.stdout.readline()
+                if not zeile or not self._running.is_set():
+                    break
+                messung = lauf.ergänzen(zeile)
+                if messung is None:
+                    continue
+                frequenzen, pegel = messung
+                self.spectrum_ready.emit(frequenzen, pegel)
+                self.frequency_selected.emit(float(frequenzen[np.argmax(pegel)]))
+        except OSError:
+            logger.exception("Fehler beim Spektrumscan")
+        finally:
+            if prozess:
+                _terminate_process_list([prozess])
+                prozess.stdout.close()
             self._process = None
-        if should_simulate:
-            logger.info("rtl_power lieferte keine Spektrumsdaten; nutze Simulationsdaten.")
-            self._simulate_scan(f_start, f_end, bin_size)
-
-    def _simulate_scan(self, f_start, f_end, bin_size):
-        freqs = np.arange(f_start, f_end, bin_size)
-        while self._running.is_set():
-            noise = np.random.normal(-80, 5, size=len(freqs))
-            peak_idx = np.random.randint(0, len(freqs))
-            noise[peak_idx] += 20
-            self.spectrum_ready.emit(freqs, noise)
-            self.frequency_selected.emit(freqs[peak_idx])
-            QtCore.QThread.sleep(1)
+            unerwartet = self._running.is_set()
+            self._running.clear()
+            if unerwartet:
+                logger.warning(meldung)
+                self.scanfehler.emit(meldung)
 
 
 class TetraSignalSearchWorker(QtCore.QThread):
@@ -2560,18 +2683,8 @@ class TetraSignalSearchWorker(QtCore.QThread):
             self._terminate_processes()
 
     def _scan_range(self, start_hz: float, end_hz: float):
-        gain_value = _resolve_gain_value(self.gain)
-        cmd = [
-            "rtl_power",
-            "-p", str(self.ppm),
-            "-g", str(gain_value),
-            f"-f{start_hz/1e6:.3f}M:{end_hz/1e6:.3f}M:{TETRA_SCAN_BIN_HZ}",
-            "-i", "1",
-            "-",
-        ]
-        if self.device_id is not None:
-            cmd.extend(["-d", str(self.device_id)])
-
+        cmd = _spektrumbefehl(start_hz, end_hz, TETRA_SCAN_BIN_HZ, self.ppm,
+                              _resolve_gain_value(self.gain), self.device_id)
         samples = []
         proc = None
         try:
@@ -2579,49 +2692,31 @@ class TetraSignalSearchWorker(QtCore.QThread):
                 cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
-                text=True,
-                bufsize=1,
+                text=True, errors="replace",
                 **_hidden_subprocess_kwargs(),
             )
             self._add_proc(proc)
-            deadline = time.time() + max(1, self.scan_seconds)
-            while self._running.is_set() and time.time() < deadline:
-                if not proc.stdout:
-                    break
-                line = proc.stdout.readline()
-                if not line:
-                    if proc.poll() is not None:
-                        break
-                    time.sleep(0.05)
+            if not self._running.is_set():
+                return []
+            # Eine blockierte Pipe darf den Ablauf der Messzeit nicht verhindern.
+            try:
+                ausgabe, _ = proc.communicate(timeout=max(1, self.scan_seconds))
+            except subprocess.TimeoutExpired:
+                _terminate_process_list([proc])
+                ausgabe, _ = proc.communicate()
+            for zeile in ausgabe.splitlines(keepends=True):
+                if not zeile.endswith(("\n", "\r")):
                     continue
-                parsed = self._parse_rtl_power_line(line)
-                samples.extend(parsed)
-        except Exception as exc:
+                if not self._running.is_set():
+                    break
+                samples.extend(self._parse_rtl_power_line(zeile))
+        except OSError as exc:
             self.log.emit(f"rtl_power-Scan fehlgeschlagen: {exc}")
         finally:
-            if proc and proc.poll() is None:
-                try:
-                    proc.terminate()
-                except Exception:
-                    pass
             self._terminate_processes()
         return samples
 
-    @staticmethod
-    def _parse_rtl_power_line(line: str):
-        parts = line.strip().split(",")
-        if len(parts) < 7:
-            return []
-        try:
-            f0 = float(parts[2])
-            bin_hz = float(parts[4])
-            powers = [float(value) for value in parts[6:] if value.strip()]
-        except ValueError:
-            return []
-        return [
-            (f0 + bin_hz * index, power)
-            for index, power in enumerate(powers)
-        ]
+    _parse_rtl_power_line = staticmethod(_leistungswerte)
 
     def _find_candidates(self, spectrum, label: str):
         buckets = {}
@@ -3137,6 +3232,7 @@ class SortierbarerTabellenEintrag(QtWidgets.QTableWidgetItem):
 
 class DecodedAudioPlayer(QtCore.QObject):
     """Spielt dekodierte TETRA-Audioframes über PyAudio ab."""
+    BLOCK_MS = 40 if sys.platform == "win32" else 20
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -3144,6 +3240,7 @@ class DecodedAudioPlayer(QtCore.QObject):
         self._stream = None
         self.record = False
         self._wav = None
+        self.puffer = Audiopuffer()
 
     def start(self, record: bool = False):
         try:
@@ -3151,12 +3248,19 @@ class DecodedAudioPlayer(QtCore.QObject):
             self.record = record
             if self._pa is None:
                 self._pa = pyaudio.PyAudio()
+            self.puffer = puffer = Audiopuffer()
+
+            def ausgeben(eingang, anzahl, zeit, status):
+                # PortAudio ruft diese Funktion im eigenen Audiothread auf.
+                return puffer.wiedergabe(anzahl, status & pyaudio.paOutputUnderflow), pyaudio.paContinue
+
             self._stream = self._pa.open(
                 format=pyaudio.paInt16,
                 channels=1,
                 rate=8000,
                 output=True,
-                frames_per_buffer=1024,
+                frames_per_buffer=8 * self.BLOCK_MS,
+                stream_callback=ausgeben,
             )
             if record:
                 path = os.path.expanduser("~/TetraVoice")
@@ -3194,7 +3298,7 @@ class DecodedAudioPlayer(QtCore.QObject):
         if not self._stream:
             return False
         try:
-            self._stream.write(data)
+            self.puffer.einfügen(data)
             if self._wav:
                 self._wav.writeframes(data)
             return True
@@ -3238,7 +3342,8 @@ class TetraAudioBackend:
             "--",
             "bash",
             "-lc",
-            f"{ld_export}export {exports}; exec {shlex.quote(paths['tetra_rx'])} /dev/stdin",
+            # tetra-rx öffnet /dev/stdin erneut. Dafür braucht WSL eine eigene Linux-Pipe.
+            f"{ld_export}export {exports}; cat | {shlex.quote(paths['tetra_rx'])} /dev/stdin",
         ]
 
     def start(self):
@@ -3309,7 +3414,7 @@ class TetraAudioBackend:
             war_stumm = self._muted
             self._muted = False
         if war_stumm:
-            self.output_callback("Audioausgabe: unverschlüsselte Sprache erkannt, PCM aktiv.")
+            self.output_callback("Audioausgabe: Wiedergabe freigegeben, warte auf Audiodaten.")
 
     def set_encrypted(self):
         if self.audio_mode == "always":
@@ -3360,10 +3465,14 @@ class TetraDecoder(QtCore.QObject):
     meldung = QtCore.pyqtSignal(str)
     audio = QtCore.pyqtSignal(bytes)
     encrypted = QtCore.pyqtSignal()
+    pegel = QtCore.pyqtSignal(float)
     finished = QtCore.pyqtSignal()
 
     def __init__(self, ppm: int = 0, parent=None):
         super().__init__(parent)
+        self.empfangsqualität = Empfangsqualität()
+        self.direktton = False
+        self.direktpuffer = None
         self.ppm = ppm
         self.gain = "max"
         self.device_id = None
@@ -3436,7 +3545,7 @@ class TetraDecoder(QtCore.QObject):
                 pass
         self._procs = []
 
-    def _rtl_sdr_cmd(self, frequency: float):
+    def _rtl_sdr_cmd(self, frequency: float, *, live_audio=False):
         tune_frequency = self.tune_frequency_hz or frequency
         cmd = [
             "rtl_sdr",
@@ -3445,6 +3554,8 @@ class TetraDecoder(QtCore.QObject):
             "-f", str(int(tune_frequency)),
             "-s", "2000000",
         ]
+        if live_audio:
+            cmd.extend(["-b", str(_LIVE_IQ_BLOCK)])
         if self.device_id is not None:
             cmd.extend(["-d", str(self.device_id)])
         cmd.append("-")
@@ -3468,12 +3579,38 @@ class TetraDecoder(QtCore.QObject):
             and TetraAudioBackend.available()
         )
 
+    def _pegel_lesen(self, kanal):
+        with kanal.stderr as strom:
+            for zeile in strom:
+                if self._running.is_set() and re.fullmatch(rb"PEGEL -?\d+\.\d+", zeile.strip()):
+                    self.pegel.emit(float(zeile.split()[1]))
+
+    def _kanalfilter(self, python, quelle, umgebung):
+        kanal = subprocess.Popen(
+            [python, "-u", "-c", _TETRA_CHANNELIZER_SCRIPT],
+            stdin=quelle, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env={**umgebung, "TETRA_PEGEL": "1"}, **_hidden_subprocess_kwargs())
+        self._procs.append(kanal)
+        threading.Thread(target=self._pegel_lesen, args=(kanal,), daemon=True).start()
+        return kanal
+
+    def _pcm_weitergeben(self, daten):
+        # Der Codec-Thread befüllt den Puffer unabhängig vom Qt-Ereignisstrom.
+        # Beim Kanalwechsel gehört ein bereits gelesener Verweis nur zum alten Stream.
+        if self.direktton:
+            puffer = self.direktpuffer
+            if puffer is None:
+                return
+            puffer.einfügen(daten)
+            return
+        self.audio.emit(daten)
+
     def _run_windows_audio_pipeline(self, frequency: float):
         demod_script = _official_demod_script()
         gnuradio_python = _find_gnuradio_python()
         backend = TetraAudioBackend(
             output_callback=self.meldung.emit,
-            audio_callback=self.audio.emit,
+            audio_callback=self._pcm_weitergeben,
             audio_mode=self.requested_audio_mode,
         )
         if not demod_script or not gnuradio_python or not backend.start():
@@ -3495,6 +3632,7 @@ class TetraDecoder(QtCore.QObject):
         try:
             conv_env = _gnuradio_env_for(gnuradio_python)
             conv_env["TETRA_IQ_MODE"] = str(self.iq_mode or "normal")
+            conv_env["TETRA_IQ_BLOCK"] = str(_LIVE_IQ_BLOCK)
             channelizer_env = _gnuradio_env_for(gnuradio_python)
             channelizer_env.update({
                 "TETRA_XLATE_HZ": str(float(self.xlate_hz or 0.0)),
@@ -3503,7 +3641,7 @@ class TetraDecoder(QtCore.QObject):
                 "TETRA_OUT_RATE": "36000",
             })
             p1 = subprocess.Popen(
-                self._rtl_sdr_cmd(frequency),
+                self._rtl_sdr_cmd(frequency, live_audio=True),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 **_hidden_subprocess_kwargs(),
@@ -3520,15 +3658,7 @@ class TetraDecoder(QtCore.QObject):
             self._procs.append(pconv)
             if p1.stdout:
                 p1.stdout.close()
-            pchan = subprocess.Popen(
-                [gnuradio_python, "-u", "-c", _TETRA_CHANNELIZER_SCRIPT],
-                stdin=pconv.stdout,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                env=channelizer_env,
-                **_hidden_subprocess_kwargs(),
-            )
-            self._procs.append(pchan)
+            pchan = self._kanalfilter(gnuradio_python, pconv.stdout, channelizer_env)
             if pconv.stdout:
                 pconv.stdout.close()
             p2 = subprocess.Popen(
@@ -3557,16 +3687,19 @@ class TetraDecoder(QtCore.QObject):
                 p2.stdout.close()
 
             if p3.stdout:
+                gesperrt = False
                 for line in p3.stdout:
                     if not self._running.is_set():
                         break
                     txt = line.strip()
                     if not txt or txt == "EOF":
                         continue
+                    self.empfangsqualität.erfassen(txt)
                     if _tetra_line_indicates_encryption(txt):
+                        gesperrt = True
                         backend.set_encrypted()
                         self.encrypted.emit()
-                    elif _tetra_line_indicates_clear_audio(txt):
+                    elif not gesperrt and re.search(r"\bAir encryption:\s*0\b", txt, re.I) and "CRC=0" not in txt:
                         backend.set_clear_audio()
                     if _decoder_line_for_ui(txt):
                         self.output.emit(txt)
@@ -3668,15 +3801,7 @@ class TetraDecoder(QtCore.QObject):
                     self._procs.append(pconv)
                     if p1.stdout:
                         p1.stdout.close()
-                    pchan = subprocess.Popen(
-                        [gnuradio_python, "-u", "-c", _TETRA_CHANNELIZER_SCRIPT],
-                        stdin=pconv.stdout,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.DEVNULL,
-                        env=channelizer_env,
-                        **_hidden_subprocess_kwargs(),
-                    )
-                    self._procs.append(pchan)
+                    pchan = self._kanalfilter(gnuradio_python, pconv.stdout, channelizer_env)
                     if pconv.stdout:
                         pconv.stdout.close()
                     p2 = subprocess.Popen(
@@ -3746,6 +3871,8 @@ class TetraDecoder(QtCore.QObject):
                     self.meldung.emit(audio_hinweis)
                     letzter_audio_hinweis = audio_hinweis
 
+                for zeile in lines:
+                    self.empfangsqualität.erfassen(zeile)
                 sichtbare_zeilen = _wichtige_decoder_zeilen(lines, limit=max_ui_lines)
                 for txt in sichtbare_zeilen:
                     if not self._running.is_set():
@@ -3890,6 +4017,7 @@ class TetraDecoder(QtCore.QObject):
                     if not self._running.is_set():
                         break
                     txt = line.rstrip()
+                    self.empfangsqualität.erfassen(txt)
                     self.output.emit(txt)
                     if _tetra_line_indicates_encryption(txt):
                         self.encrypted.emit()
@@ -3922,7 +4050,7 @@ class TetraDecoder(QtCore.QObject):
                                 if not data:
                                     time.sleep(0.05)
                                     break
-                                self.audio.emit(data)
+                                self._pcm_weitergeben(data)
                     elif self._audio_mode == "file":
                         with open(self._audio_path, "rb", buffering=0) as fh:
                             pos = 0
@@ -3939,7 +4067,7 @@ class TetraDecoder(QtCore.QObject):
                                 data = fh.read(320)
                                 pos = fh.tell()
                                 if data:
-                                    self.audio.emit(data)
+                                    self._pcm_weitergeben(data)
                                 else:
                                     time.sleep(0.05)
                     else:
@@ -3950,22 +4078,1314 @@ class TetraDecoder(QtCore.QObject):
             self._cleanup_audio_file()
 
 
+def _zahl(wert, stellen):
+    text = f"{wert:.{stellen}f}"
+    return text.replace(".", ",") if aktuelle_sprache() == "de" else text
+
+
+def _messwert(frequenz, pegel):
+    return f"{_zahl(frequenz / 1e6, 4)} MHz    ·    {_zahl(pegel, 1)} dB"
+
+
+def _diagrammfarben(achse, dunkel):
+    grund, schrift, linie = (("#19232d", "#e7f0f8", "#4dcada") if dunkel
+                             else ("#ffffff", "#23384b", "#0869ae"))
+    achse.figure.set_facecolor(grund)
+    achse.set_facecolor(grund)
+    achse.tick_params(colors=schrift, labelsize=9)
+    achse.xaxis.label.set_color(schrift)
+    achse.yaxis.label.set_color(schrift)
+    for rand in achse.spines.values():
+        rand.set_color(schrift)
+        rand.set_alpha(.22)
+    achse.set_axisbelow(True)
+    achse.grid(True, color=schrift, alpha=.12)
+    return linie
+
+
 class SpectrumCanvas(FigureCanvas):
-    """Matplotlib-Canvas für die Spektrumsanzeige."""
+    """Frequenzen bleiben intern in Hz, die Achse zeigt MHz ohne Exponenten."""
 
     def __init__(self, parent=None):
-        self.fig = Figure(figsize=(6, 4))
+        self.fig = Figure(figsize=(6, 4), constrained_layout=True)
         super().__init__(self.fig)
+        self.setMinimumHeight(210)
         self.ax = self.fig.add_subplot(111)
-        self.ax.set_xlabel(anzeigetext("Frequenz [Hz]"))
-        self.ax.set_ylabel(anzeigetext("Leistung [dB]"))
-        self.line, = self.ax.plot([], [])
+        self.ax.xaxis.set_major_locator(MaxNLocator(nbins=7, steps=[1, 2, 2.5, 5, 10], min_n_ticks=3))
+        self.ax.xaxis.set_major_formatter(FuncFormatter(self._skala))
+        self.ax.yaxis.set_major_formatter(FuncFormatter(lambda y, _: _zahl(y, 1)))
+        self.ax.margins(x=.015, y=.24)
+        self.line, = self.ax.plot([], [], lw=1.2)
+        self.spitze, = self.ax.plot([], [], "o", color="#e07228", ms=5)
+        self.wert = self.ax.annotate("", (0, 0), xytext=(0, 9), textcoords="offset points",
+                                     color="white", fontsize=9, weight="bold",
+                                     bbox=dict(boxstyle="round,pad=.35", fc="#105886", ec="none"))
+        self.leer = self.ax.text(.5, .5, "", transform=self.ax.transAxes,
+                                 ha="center", va="center", color="#73869b")
+        self.update_spectrum([], [])
+
+    def _skala(self, wert, _):
+        breite = self.ax.get_xlim()[1] - self.ax.get_xlim()[0]
+        stellen = max(1, min(6, math.ceil(math.log10(7e6 / max(breite, 1)))))
+        return _zahl(wert / 1e6, stellen)
+
+    def design(self, dunkel):
+        self.line.set_color(_diagrammfarben(self.ax, dunkel))
+        self.draw_idle()
 
     def update_spectrum(self, freqs, powers):
+        self.ax.set_xlabel(anzeigetext("Frequenz [MHz]"))
+        self.ax.set_ylabel(anzeigetext("Pegel [dB]"))
+        self.leer.set_text(anzeigetext("Noch keine Messung"))
+        aktiv = len(freqs) > 0
+        self.leer.set_visible(not aktiv)
+        self.wert.set_visible(aktiv)
+        self.ax.xaxis.set_visible(aktiv)
+        self.ax.yaxis.set_visible(aktiv)
         self.line.set_data(freqs, powers)
-        self.ax.relim()
-        self.ax.autoscale_view()
-        self.draw()
+        self.spitze.set_data([], [])
+        if aktiv:
+            index = int(np.argmax(powers))
+            x, y = freqs[index], powers[index]
+            self.spitze.set_data([x], [y])
+            self.wert.xy = (x, y)
+            self.wert.set_text(_messwert(x, y))
+            anteil = (x - freqs[0]) / max(freqs[-1] - freqs[0], 1)
+            self.wert.set_ha("left" if anteil < .33 else "right" if anteil > .67 else "center")
+            self.ax.relim()
+            self.ax.autoscale_view()
+        self.draw_idle()
+
+
+class Datentabelle(QtWidgets.QTableWidget):
+    def paintEvent(self, ereignis):
+        super().paintEvent(ereignis)
+        if not self.rowCount():
+            stift = QtGui.QPainter(self.viewport())
+            stift.setPen(self.palette().color(QtGui.QPalette.PlaceholderText))
+            stift.drawText(self.viewport().rect(), QtCore.Qt.AlignCenter,
+                           anzeigetext("Noch keine Einträge"))
+            stift.end()
+
+
+class Registerseite(QtWidgets.QScrollArea):
+    """Ordnet zusammengehörige Bediengruppen je nach verfügbarem Platz an."""
+
+    def __init__(self, inhalt, gruppen):
+        super().__init__()
+        self.gruppen = gruppen
+        self.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self.setWidgetResizable(True)
+        self.setWidget(inhalt)
+
+    def resizeEvent(self, ereignis):
+        super().resizeEvent(ereignis)
+        self.anordnen()
+
+    def anordnen(self):
+        for leiste in self.gruppen:
+            breite = sum(leiste.itemAt(i).sizeHint().width() for i in range(leiste.count()))
+            schmal = self.viewport().width() < breite + 56
+            leiste.setDirection(QtWidgets.QBoxLayout.TopToBottom if schmal
+                                else QtWidgets.QBoxLayout.LeftToRight)
+
+
+class Stickprüfung(QtCore.QThread):
+    """Prüft echten Empfang und gibt den Stick anschließend wieder frei."""
+
+    def __init__(self, index, parent):
+        super().__init__(parent)
+        self.index = index
+        self.bereit = False
+        self.ton = False
+        self.stufen = []
+
+    def run(self):
+        try:
+            # Unter Windows beendet rtl_sdr volle USB-Blöcke nicht immer von selbst.
+            proben = 120000
+            prüfung = subprocess.run(
+                ["rtl_sdr", "-d", str(self.index), "-f", "425387500",
+                 "-s", "2000000", "-n", str(proben), "-"],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                timeout=8, **_hidden_subprocess_kwargs())
+            self.bereit = prüfung.returncode == 0 and len(prüfung.stdout) >= 2 * proben
+            if self.bereit:
+                self.stufen = [wert for wert in _available_gain_values(self.index) if wert > 0]
+                self.ton = TetraAudioBackend.available()
+        except (OSError, subprocess.SubprocessError):
+            self.bereit = False
+
+
+def netzkennung(zeile):
+    """Osmocom liefert die Kennungen im SYNC als Bitfolge und Dezimalwert."""
+    if "CRC=0" in zeile:
+        return None
+    paar = re.search(r"\bMCC\s+([01]{10})\((\d{1,4})\)\s+MNC\s+([01]{14})\((\d{1,5})\)", zeile)
+    if paar:
+        werte = int(paar[2]), int(paar[4])
+        if werte == (int(paar[1], 2), int(paar[3], 2)):
+            return werte
+    return None
+
+
+def empfangskennungen(zeile):
+    if "CRC=0" in zeile or _tetra_line_indicates_encryption(zeile):
+        return set()
+    werte = set()
+    if "MCC" in zeile and "MNC" in zeile and re.search(r"MCC\s+[01]{10}\(", zeile):
+        netz = netzkennung(zeile)
+        return {("MCC", str(netz[0])), ("MNC", str(netz[1]))} if netz else set()
+    for art, roh in re.findall(
+        r"\b(GSSI|TGID|TG|talkgroup|group\s+SSI|ISSI|SSI|USSI|SMI|MCC|MNC|LAC|Cell\s*ID)"
+        r"(?:\s*\+\s*(?:Event Label|Usage Marker))?[\s:=(]+(0x[0-9a-f]+|\d+)\b", zeile, re.I
+    ):
+        wert = int(roh, 16 if roh.lower().startswith("0x") else 10)
+        if not 0 <= wert <= 0xffffff:
+            continue
+        art = art.upper()
+        # Binärdarstellungen der Netzkennung nicht als weitere Dezimalwerte zählen.
+        if (art == "MNC" and wert > 16383) or (art == "MCC" and wert > 1023):
+            continue
+        if art.startswith("CELL"):
+            art = "Zelle"
+        if art.startswith(("TG", "GROUP", "TALKGROUP")):
+            art = "GSSI"
+        if wert == 0xffffff and art in ("SSI", "GSSI"):
+            art = "Rundruf"
+        werte.add((art, str(wert)))
+    return werte
+
+
+class SMeter(QtWidgets.QProgressBar):
+    """Kanalpegel mit sechs Dezibel je S-Stufe und Überbereich in dB."""
+
+    def __init__(self):
+        super().__init__()
+        self.setRange(-120, 0)
+        self.setTextVisible(False)
+        self.setMinimumWidth(170)
+        self.setFixedHeight(self.fontMetrics().height() + 26)
+        self.setAccessibleName("S-Meter")
+        self.abstand = None
+
+    def messen(self, wert, referenz=-40.0):
+        self.abstand = None if wert is None else wert - referenz
+        self.setValue(self.minimum() if wert is None else max(self.minimum(), min(0, round(wert))))
+        self.update()
+        if wert is None:
+            return "—"
+        if self.abstand < -48:
+            return "< S1"
+        if self.abstand <= 0:
+            return f"S{9 + self.abstand / 6:.1f}".replace(".", ",").removesuffix(",0")
+        return f"S9 +{self.abstand:.0f} dB" if self.abstand >= 0.5 else "S9"
+
+    def paintEvent(self, ereignis):
+        stift = QtGui.QPainter(self)
+        dunkel = self.palette().window().color().lightness() < 128
+        normal = QtGui.QColor("#43d6b8" if dunkel else "#087d75")
+        hoch = QtGui.QColor("#ff907c" if dunkel else "#bd4226")
+        leer = QtGui.QColor("#435267" if dunkel else "#d7e2eb")
+        links = self.fontMetrics().horizontalAdvance("+40") // 2 + 2
+        breite = self.width() - 2 * links
+        def punkt(db):
+            return links + round((db + 54) * breite / 94)
+
+        y = self.fontMetrics().height() + 8
+        stift.fillRect(links, y, breite, 12, leer)
+        if self.abstand is not None:
+            ende = punkt(max(-54, min(40, self.abstand)))
+            stift.fillRect(links, y, min(ende, punkt(0)) - links, 12, normal)
+            if ende > punkt(0):
+                stift.fillRect(punkt(0), y, ende - punkt(0), 12, hoch)
+        marken = list(range(-48, 1, 6)) + [10, 20, 30, 40]
+        for db in marken:
+            x = punkt(db)
+            stift.setPen(hoch if db > 0 else self.palette().windowText().color())
+            stift.drawLine(x, y - 5, x, y - 2)
+            if breite < 370 and db not in (-48, -24, 0, 20, 40):
+                continue
+            text = f"+{db}" if db > 0 else f"{9 + db // 6}"
+            stift.drawText(x - 24, 0, 48, y - 6, QtCore.Qt.AlignCenter, text)
+
+
+def _direkt_setzen(feld, text):
+    feld._direktquelle = text
+    feld.setText(direkttext(text))
+
+
+class SDSFenster(QtWidgets.QDialog):
+    """Getrennte Verläufe für alle Kurzdaten und lesbare Nachrichten."""
+
+    def __init__(self, eltern, leiste):
+        super().__init__(eltern)
+        self.verläufe = [deque(maxlen=1500), deque(maxlen=1500)]
+        self.hinweise = ("Noch keine SDS-Nachrichten", "Noch keine lesbaren Textnachrichten")
+        self.resize(820, 460)
+        self.knopf = QtWidgets.QPushButton("SDS-Nachrichten")
+        leiste.addWidget(self.knopf)
+        self.knopf.clicked.connect(self.anzeigen)
+        rahmen = QtWidgets.QVBoxLayout(self)
+        kopf = QtWidgets.QHBoxLayout()
+        rahmen.addLayout(kopf)
+        self.nur_text = QtWidgets.QCheckBox("Nur Textnachrichten")
+        kopf.addWidget(self.nur_text)
+        kopf.addStretch()
+        löschen = QtWidgets.QPushButton("Verlauf löschen")
+        kopf.addWidget(löschen)
+        löschen.clicked.connect(self.leeren)
+        self.ansichten = QtWidgets.QStackedWidget()
+        rahmen.addWidget(self.ansichten)
+        for hinweis in self.hinweise:
+            feld = QtWidgets.QPlainTextEdit()
+            feld.setReadOnly(True)
+            feld.setMaximumBlockCount(1500)
+            feld.setPlaceholderText(hinweis)
+            self.ansichten.addWidget(feld)
+        self.nur_text.toggled.connect(lambda aktiv: self.ansichten.setCurrentIndex(int(aktiv)))
+        rahmen.addWidget(QtWidgets.QLabel("Bis zu 1.500 Einträge je Ansicht · nur im Arbeitsspeicher"))
+
+        self.beschriftungen = [(feld, feld.text()) for feld in (self.knopf, self.nur_text, löschen,
+                               rahmen.itemAt(2).widget())]
+        self.übersetzen()
+
+    def übersetzen(self):
+        self.setWindowTitle(direkttext("SDS-Nachrichten"))
+        for feld, text in self.beschriftungen:
+            feld.setText(direkttext(text))
+        for nummer, verlauf in enumerate(self.verläufe):
+            feld = self.ansichten.widget(nummer)
+            feld.setPlaceholderText(direkttext(self.hinweise[nummer]))
+            feld.setPlainText("\n".join(map(direkttext, verlauf)))
+            feld.verticalScrollBar().setValue(feld.verticalScrollBar().maximum())
+
+    def anzeigen(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def leeren(self):
+        for nummer in range(self.ansichten.count()):
+            self.verläufe[nummer].clear()
+            self.ansichten.widget(nummer).clear()
+
+    def aufnehmen(self, kopf, text):
+        if text.startswith(("Kurzdaten von SSI ", "Kurznachricht von SSI ")):
+            for nummer in range(2 if text.startswith("Kurznachricht von SSI ") else 1):
+                self.verläufe[nummer].append(kopf + text)
+                self.ansichten.widget(nummer).appendPlainText(direkttext(kopf + text))
+
+
+class Statuszeile(QtWidgets.QLabel):
+    """Reserviert auch nach einem Textwechsel Platz für alle umgebrochenen Zeilen."""
+
+    def __init__(self):
+        super().__init__()
+        self.setWordWrap(True)
+        self.setTextFormat(QtCore.Qt.PlainText)
+
+    def _höhe_anpassen(self):
+        if self.isVisible() and self.width() > 0:
+            self.setMinimumHeight(max(0, self.heightForWidth(self.width())))
+
+    def setText(self, text):
+        super().setText(text)
+        self._höhe_anpassen()
+
+    def resizeEvent(self, ereignis):
+        super().resizeEvent(ereignis)
+        self._höhe_anpassen()
+
+    def showEvent(self, ereignis):
+        super().showEvent(ereignis)
+        self._höhe_anpassen()
+
+
+class Kennungstabelle(QtWidgets.QTableWidget):
+    """Verteilt die sichtbare Höhe auf ganze Zeilen."""
+
+    def __init__(self):
+        super().__init__(0, 6)
+        self.zeilenhöhe = self.verticalHeader().defaultSectionSize()
+
+    def resizeEvent(self, ereignis):
+        super().resizeEvent(ereignis)
+        kopf = self.verticalHeader()
+        basis = max(self.zeilenhöhe, kopf.minimumSectionSize(), self.fontMetrics().height() + 6)
+        rand = self.horizontalHeader().height() + 2 * self.frameWidth()
+        self.setMinimumHeight(rand + 2 * basis)
+        platz = self.viewport().height()
+        anzahl = max(2, platz // basis)
+        höhe = max(basis, platz // anzahl)
+        if kopf.defaultSectionSize() != höhe:
+            kopf.setDefaultSectionSize(höhe)
+
+
+class Schnellstart(QtWidgets.QWidget):
+    def __init__(self, fenster):
+        super().__init__(fenster)
+        self.fenster = fenster
+        self.aktiv = False
+        self.prüfung = self.suche = self.dekoder = None
+        self.spieler = DecodedAudioPlayer(self)
+        self.daten = {}
+        self.zeilen = {}
+        self.geändert = {}
+        self.netze = {}
+        self.netzverzeichnis = {}
+        self.empfangsprofile = {}
+        self.funddatei = os.path.expanduser("~/TetraScans/Bereichssuche.json")
+        self.bereichsdaten = {}
+        self.funde_geändert = False
+        self.einzeln = False
+        self.netztreffer = {}
+        self.auswahl = set()
+        self.ablage = ""
+        self.wechsel = QtCore.QTimer(self)
+        self.wechsel.setSingleShot(True)
+        self.wechsel.timeout.connect(self._weiter)
+        self.takt = QtCore.QTimer(self)
+        self.takt.timeout.connect(self._anzeigen)
+        self.takt.start(500)
+        rahmen = QtWidgets.QVBoxLayout(self)
+        rahmen.setSpacing(8)
+        rahmen.setContentsMargins(8, 2, 8, 4)
+        leiste = QtWidgets.QHBoxLayout()
+        self.stick = QtWidgets.QPushButton("Stick starten")
+        self.modus = QtWidgets.QComboBox()
+        self.modus.addItems(["Bereich", "Einzelfrequenz"])
+        self.modus.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToContents)
+        self.modus.setMinimumContentsLength(16)
+        self.wahl = QtWidgets.QStackedWidget()
+        self.bereich = QtWidgets.QComboBox()
+        for name, unten, oben in TETRA_DEFAULT_RANGES:
+            self.bereich.addItem(anzeigetext(name), (name, unten, oben))
+            if unten == 420e6:
+                self.bereich.setCurrentIndex(self.bereich.count()-1)
+        self.frequenz = QtWidgets.QDoubleSpinBox()
+        self.frequenz.setLocale(QtCore.QLocale("de_DE"))
+        self.frequenz.setDecimals(4)
+        self.frequenz.setRange(24, 1766)
+        self.frequenz.setSingleStep(.0125)
+        self.frequenz.setValue(425.3875)
+        self.frequenz.setSuffix(" MHz")
+        self.wahl.addWidget(self.bereich)
+        einzelwahl = QtWidgets.QWidget()
+        zeile = QtWidgets.QHBoxLayout(einzelwahl)
+        zeile.setContentsMargins(0, 0, 0, 0)
+        self.unternehmen = QtWidgets.QComboBox()
+        self.unternehmen.addItem("Frequenz manuell eingeben")
+        self.unternehmen.setMinimumContentsLength(16)
+        self.unternehmen.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.unternehmen.setToolTip("Gespeicherten Netzinhaber auswählen. Starten aktiviert die gesamte Frequenz.")
+        self.unternehmen.currentIndexChanged.connect(self._unternehmen_aktivieren)
+        self.frequenz.valueChanged.connect(self._manuelle_frequenz)
+        zeile.addWidget(self.unternehmen, 1)
+        zeile.addWidget(self.frequenz)
+        self.wahl.addWidget(einzelwahl)
+        self.modus.currentIndexChanged.connect(self.wahl.setCurrentIndex)
+        self.knopf = QtWidgets.QPushButton("Starten")
+        self.knopf.setProperty("klasse", "primaer")
+        for feld in (self.stick, self.modus, self.wahl, self.knopf):
+            leiste.addWidget(feld, int(feld is self.wahl))
+        rahmen.addLayout(leiste)
+        self.stick.clicked.connect(self._stick_testen)
+        self.knopf.clicked.connect(self._umschalten)
+        self.status = QtWidgets.QLabel("Bitte zuerst den SDR-Stick starten.")
+        self.status.setWordWrap(True)
+        rahmen.addWidget(self.status)
+        self.netzinfo = QtWidgets.QLabel()
+        self.netzinfo.setWordWrap(True)
+        self.netzinfo.setToolTip("Zuteilungsinhaber laut Bundesnetzagentur · 03.12.2026 · Keine Aussage zum einzelnen Nutzer")
+        netzleiste = QtWidgets.QHBoxLayout()
+        netzleiste.addWidget(self.netzinfo, 1)
+        self.empfangsanzeige = QtWidgets.QLabel()
+        self.empfangsanzeige.setWordWrap(True)
+        self.empfangsanzeige.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+        self.empfangsanzeige.setToolTip(
+            "Anteil der empfangenen Blöcke mit gültiger CRC-Prüfsumme in den letzten 5 Sekunden. "
+            "Verpasste Blöcke und die Verständlichkeit der Sprache werden nicht erfasst.")
+        netzleiste.addWidget(self.empfangsanzeige, 1)
+        rahmen.addLayout(netzleiste)
+        messleiste = QtWidgets.QHBoxLayout()
+        self.s_wert = QtWidgets.QLabel()
+        self.s_wert.setMinimumWidth(self.fontMetrics().horizontalAdvance("S9 +120 dB  "))
+        messleiste.addWidget(self.s_wert)
+        self.balken = SMeter()
+        self.balken.setToolTip("Kanalpegel · 6 dB je S-Stufe · ab S9 in dB. Ohne Abgleich gilt S9 = −40 dBFS.")
+        messleiste.addWidget(self.balken, 1)
+        self.pegelwert = QtWidgets.QLabel()
+        self.pegelwert.setMinimumWidth(self.fontMetrics().horizontalAdvance("−100,0 dBFS  "))
+        messleiste.addWidget(self.pegelwert)
+        self.abgleich = QtWidgets.QPushButton("S9…")
+        self.abgleich.setToolTip("S9-Referenz für den aktuellen Kanal und die feste Verstärkung einstellen")
+        self.messreihe = None
+        menü = QtWidgets.QMenu(self.abgleich)
+        self.automatik = menü.addAction("S9 automatisch messen…", self._automatisch_messen)
+        self.manuell = menü.addAction("Manuell einstellen oder zurücksetzen…", self._abgleichen)
+        self.abgleich.setMenu(menü)
+        self.messhinweis = QtWidgets.QLabel()
+        self.messhinweis.setWordWrap(True)
+        self.messhinweis.hide()
+        messleiste.addWidget(self.abgleich)
+        self.tuner_agc = QtWidgets.QCheckBox("AGC")
+        self.tuner_agc.setToolTip("Automatische Tuner-Verstärkung. Beim Umschalten pausiert der Empfang kurz. "
+                                  "Nach dem Ausschalten gilt wieder die vorherige Stufe.")
+        self.tuner_agc.setChecked(fenster.config.get("tuner_agc") is True)
+        messleiste.addWidget(self.tuner_agc)
+        self.verstärker = QtWidgets.QCheckBox("Tuner-Verstärkung")
+        self.verstärker.setToolTip("Manuelle Stufe statt Profilwert. Beim Umschalten pausiert der Empfang kurz. "
+                                   "Zu viel Verstärkung kann den Empfang verschlechtern.")
+        messleiste.addWidget(self.verstärker)
+        self.stufenwahl = QtWidgets.QComboBox()
+        self.stufenwahl.setMinimumContentsLength(8)
+        messleiste.addWidget(self.stufenwahl)
+        rahmen.addLayout(messleiste)
+        rahmen.addWidget(self.messhinweis)
+        self.verstärker.toggled.connect(self._gain_wechsel)
+        self.tuner_agc.toggled.connect(self._gain_wechsel)
+        self.stufenwahl.activated.connect(self._gain_wechsel)
+        karte = QtWidgets.QFrame()
+        karte.setObjectName("statusCard")
+        block = QtWidgets.QVBoxLayout(karte)
+        block.setSpacing(4)
+        self.audio = Statuszeile()
+        self.audio.setObjectName("statusValue")
+        self.audio.setToolTip("Spitze = höchster digitaler Audiopegel im letzten Messintervall. "
+                              "Maximalpegel = höchster Wert seit Beginn des Kanalempfangs.")
+        self.kanal = Statuszeile()
+        block.addWidget(self.audio)
+        self.bilanz = Statuszeile()
+        block.addWidget(self.bilanz)
+        self.tonqualität = Statuszeile()
+        self.tonqualität.setToolTip("Pufferziel 240–440 ms. PCM-Abstand misst die Zeit zwischen "
+                                   "Datenlieferungen bei geschätzten Aussetzern. Abrufverzug misst "
+                                   "verspätete Audioabrufe. Treiberunterläufe meldet PortAudio separat.")
+        block.addWidget(self.tonqualität)
+        block.addWidget(self.kanal)
+        self.sprecher = Statuszeile()
+        self.sprecher.setStyleSheet("font-weight: 600;")
+        self.sprecher.setToolTip("Absender und Zieladresse des Rufaufbaus. Das Ziel kann eine Gruppe sein. "
+                                "Eine Zuordnung zum Ton ist nicht gesichert.")
+        rufzeile = QtWidgets.QHBoxLayout()
+        rufzeile.addWidget(self.sprecher, 1)
+        self.rufliste = QtWidgets.QPushButton()
+        self.rufliste.setToolTip("Letzte zehn Rufaufbauten dieser Sitzung, neuester zuerst")
+        menü_rufe = QtWidgets.QMenu(self.rufliste)
+        self.rufeinträge = [menü_rufe.addAction("") for _ in range(10)]
+        self.rufliste.setMenu(menü_rufe)
+        rufzeile.addWidget(self.rufliste)
+        block.insertLayout(1, rufzeile)
+        rahmen.addWidget(karte)
+        filterleiste = QtWidgets.QHBoxLayout()
+        self.kennungen = {}
+        self.meldungen = deque(maxlen=1500)
+        self.verlauf = deque(maxlen=1500)
+        self.filterknopf = QtWidgets.QPushButton()
+        menü = QtWidgets.QMenu(self.filterknopf)
+        feld = QtWidgets.QWidget()
+        inhalt = QtWidgets.QVBoxLayout(feld)
+        self.suchtext = QtWidgets.QLineEdit()
+        self.suchtext.setPlaceholderText("Kennung oder Typ suchen")
+        self.suchtext.setClearButtonEnabled(True)
+        inhalt.addWidget(self.suchtext)
+        self.liste = QtWidgets.QListWidget()
+        self.liste.setMinimumSize(265, 190)
+        self.liste.setSelectionMode(QtWidgets.QAbstractItemView.NoSelection)
+        inhalt.addWidget(self.liste)
+        fertig = QtWidgets.QPushButton("Fertig")
+        fertig.clicked.connect(menü.close)
+        inhalt.addWidget(fertig)
+        aktion = QtWidgets.QWidgetAction(menü)
+        aktion.setDefaultWidget(feld)
+        menü.addAction(aktion)
+        self.filterknopf.setMenu(menü)
+        self.suchtext.textChanged.connect(self._suchen)
+        self.liste.itemChanged.connect(self._filtern)
+        filterleiste.addWidget(self.filterknopf)
+        self.filterinfo = QtWidgets.QLabel()
+        self.filterinfo.setWordWrap(True)
+        filterleiste.addWidget(self.filterinfo, 1)
+        self.alle = QtWidgets.QPushButton("Auswahl aufheben")
+        self.alle.clicked.connect(self._alle)
+        filterleiste.addWidget(self.alle)
+        rahmen.addLayout(filterleiste)
+        self.tabelle = Kennungstabelle()
+        self.spalten = ["Frequenz", "Typ", "Kennung", "Meldungen", "Zuletzt", "Netzinhaber"]
+        self.tabelle.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        self.tabelle.verticalHeader().hide()
+        self.tabelle.setVerticalScrollMode(QtWidgets.QAbstractItemView.ScrollPerItem)
+        self.tabelle.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.tabelle.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.tabelle.setAlternatingRowColors(True)
+        self.tabelle.cellDoubleClicked.connect(self._kanalwahl)
+        self._filterinfo()
+        rahmen.addWidget(self.tabelle, 1)
+        self.letzte = QtWidgets.QLabel("Noch keine Kennung empfangen")
+        self.letzte.setWordWrap(True)
+        rahmen.addWidget(self.letzte)
+        kopfzeile = QtWidgets.QHBoxLayout()
+        kopfzeile.addWidget(QtWidgets.QLabel("Meldungen · nur im Arbeitsspeicher"), 1)
+        self.ausblenden = QtWidgets.QPushButton()
+        menü = QtWidgets.QMenu(self.ausblenden)
+        self.ausblenden.setMenu(menü)
+        self.meldungsfilter = {}
+        gespeichert = fenster.config.get("ausgeblendete_meldungen", [])
+        for art, titel in MELDUNGSARTEN.items():
+            aktion = menü.addAction(titel)
+            aktion.setCheckable(True)
+            aktion.setChecked(isinstance(gespeichert, list) and art in gespeichert)
+            aktion.toggled.connect(self._filter_aktualisieren)
+            self.meldungsfilter[art] = aktion
+        menü.addSeparator()
+        self.alles_zeigen = menü.addAction("Alle Meldungen anzeigen")
+        self.alles_zeigen.triggered.connect(self._alle_meldungen)
+        kopfzeile.addWidget(self.ausblenden)
+        self.sds_fenster = SDSFenster(self, kopfzeile)
+        self.rohdaten = QtWidgets.QCheckBox("Rohdaten anzeigen")
+        self.rohdaten.toggled.connect(self._ansicht_wechseln)
+        kopfzeile.addWidget(self.rohdaten)
+        rahmen.addLayout(kopfzeile)
+        self.protokoll = QtWidgets.QPlainTextEdit()
+        self.protokoll.setReadOnly(True)
+        self.protokoll.setMaximumBlockCount(1500)
+        self._filter_aktualisieren()
+        rahmen.addWidget(self.protokoll, 1)
+        self.datei = QtWidgets.QLabel("Ein Stick empfängt einen Kanal zur Zeit. Beim Wechsel entstehen Empfangslücken.")
+        self.datei.setWordWrap(True)
+        rahmen.addWidget(self.datei)
+        self._zurücksetzen()
+        self._bedienung()
+        self._funde_laden()
+
+        self.sprachfelder = []
+        self.sprachhinweise = []
+        for feld in self.findChildren(QtWidgets.QWidget) + self.findChildren(QtWidgets.QAction):
+            if isinstance(feld, (QtWidgets.QLabel, QtWidgets.QAbstractButton, QtWidgets.QAction)):
+                if not hasattr(feld, "_direktquelle"):
+                    feld._direktquelle = feld.text()
+                self.sprachfelder.append(feld)
+            if isinstance(feld, QtWidgets.QWidget) and feld.toolTip() and feld is not self.ausblenden:
+                self.sprachhinweise.append((feld, feld.toolTip()))
+        self.übersetzen()
+
+    def übersetzen(self):
+        for feld in self.sprachfelder:
+            feld.setText(direkttext(feld._direktquelle))
+        for feld, text in self.sprachhinweise:
+            feld.setToolTip(direkttext(text))
+        self.sds_fenster.übersetzen()
+        self.suchtext.setPlaceholderText(direkttext("Kennung oder Typ suchen"))
+        self.frequenz.setLocale(QtCore.QLocale("en_US" if aktuelle_sprache() == "en" else "de_DE"))
+        for auswahl in (self.modus, self.bereich, self.unternehmen, self.stufenwahl):
+            with QtCore.QSignalBlocker(auswahl):
+                for i in range(auswahl.count()):
+                    if auswahl is self.modus:
+                        text = ("Bereich", "Einzelfrequenz")[i]
+                    elif auswahl is self.bereich:
+                        text = auswahl.itemData(i)[0]
+                    elif auswahl is self.stufenwahl:
+                        text = f"{auswahl.itemData(i):.1f} dB".replace(".", ",")
+                    else:
+                        text = auswahl.itemData(i, QtCore.Qt.UserRole + 20) if i else "Frequenz manuell eingeben"
+                        if i:
+                            auswahl.setItemData(i, direkttext(text), QtCore.Qt.ToolTipRole)
+                    auswahl.setItemText(i, direkttext(text))
+        with QtCore.QSignalBlocker(self.liste):
+            for (art, wert), feld in self.kennungen.items():
+                feld.setText(f"{direkttext(art)}  {wert}")
+        self._suchen(self.suchtext.text())
+        self.tabelle.setHorizontalHeaderLabels([direkttext(text) for text in self.spalten])
+        for zeile in range(self.tabelle.rowCount()):
+            for spalte in (0, 1, 5):
+                feld = self.tabelle.item(zeile, spalte)
+                if feld is not None:
+                    feld.setText(direkttext(feld.data(QtCore.Qt.UserRole + 20)))
+                    if spalte == 5:
+                        feld.setToolTip(feld.text())
+        self._filter_aktualisieren()
+
+    def _funde_laden(self):
+        try:
+            with open(self.funddatei, encoding="utf-8") as datei:
+                bestand = json.load(datei)
+            kanäle = {}
+            for hz, netze, profil in bestand["kanäle"]:
+                if type(hz) is not int or not 24e6 <= hz <= 1766e6 or not isinstance(profil, dict):
+                    raise ValueError
+                if not 24e6 <= profil.get("probe_frequency_hz", hz) <= 1766e6 or not abs(profil.get("xlate_hz", 0)) <= 2e6:
+                    raise ValueError
+                if profil.get("iq_mode", "normal") not in ("normal", "conjugate", "swap", "swap_conjugate"):
+                    raise ValueError
+                paare = {(land, nummer) for land, nummer in netze}
+                if any(type(a) is not int or type(b) is not int or not (0 < a <= 1023 and 0 < b <= 16383)
+                       for a, b in paare):
+                    raise ValueError
+                kanäle[hz] = paare, profil
+            daten = {}
+            for hz, art, wert, anzahl, zeit in bestand["kennungen"]:
+                if hz not in kanäle or not all(isinstance(x, str) for x in (art, wert, zeit)):
+                    raise ValueError
+                if type(anzahl) is not int or anzahl < 1:
+                    raise ValueError
+                daten[hz, art, wert] = anzahl, zeit
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError, TypeError, KeyError, OverflowError):
+            _direkt_setzen(self.datei, "Gespeicherte Bereichssuche nicht lesbar · " + self.funddatei)
+            self.funddatei = None
+            return
+        for hz, (paare, profil) in kanäle.items():
+            for paar in paare or {None}:
+                self._netz_merken(hz, paar, profil)
+        self.funde_geändert = False
+        self.bereichsdaten.update(daten)
+        self.daten.update(daten)
+        self.geändert.update(dict.fromkeys(daten))
+        for hz, art, wert in daten:
+            self._merken(art, wert)
+        self._anzeigen()
+        _direkt_setzen(self.datei, f"Gespeicherte Bereichssuche · {len(kanäle)} Frequenzen · {self.funddatei}")
+
+    def _funde_speichern(self):
+        if not self.funde_geändert or not self.funddatei:
+            return
+        bestand = {
+            "kanäle": [[hz, sorted(netze), self.empfangsprofile.get(hz, {})]
+                       for hz, netze in self.netzverzeichnis.items()],
+            "kennungen": [[*schlüssel, *werte] for schlüssel, werte in self.bereichsdaten.items()],
+        }
+        try:
+            os.makedirs(os.path.dirname(self.funddatei), exist_ok=True)
+            with open(self.funddatei + ".tmp", "w", encoding="utf-8") as datei:
+                json.dump(bestand, datei, ensure_ascii=False, allow_nan=False)
+            os.replace(self.funddatei + ".tmp", self.funddatei)
+            self.funde_geändert = False
+        except (OSError, ValueError, TypeError):
+            _direkt_setzen(self.datei, "Bereichssuche konnte nicht gespeichert werden · " + self.funddatei)
+
+    def _rufliste_aktualisieren(self):
+        einträge = tuple(self.rufanzeige.verlauf)
+        if einträge == self.letzte_rufe:
+            return
+        self.letzte_rufe = einträge
+        _direkt_setzen(self.rufliste, f"Letzte Rufe ({len(einträge)}/10)")
+        self.rufliste.setEnabled(bool(einträge))
+        for i, eintrag in enumerate(self.rufeinträge):
+            _direkt_setzen(eintrag, einträge[i] if i < len(einträge) else "")
+            eintrag.setVisible(i < len(einträge))
+
+    def _zurücksetzen(self):
+        self.rufanzeige = Rufanzeige()
+        self.letzte_rufe = None
+        self._rufliste_aktualisieren()
+        _direkt_setzen(self.sprecher, self.rufanzeige.text())
+        self.telegrammfolgen = Telegrammfolgen()
+        self.messhinweis.hide()
+        self.netzinfo.clear()
+        self.netzinfo.hide()
+        self.empfangsanzeige.hide()
+        self._pegel_leeren()
+        self.aktuell = {}
+        self.tonbytes = self.maximum = 0
+        _direkt_setzen(self.bilanz, "Noch keine Ausgabe auf diesem Kanal")
+        _direkt_setzen(self.tonqualität, f"Audio bereit · Vorpuffer {Audiopuffer.START_MS} ms · {DecodedAudioPlayer.BLOCK_MS} ms je Block")
+        self.tonzeit = 0
+        self.tonstatus = "Kein Audio"
+        _direkt_setzen(self.audio, self.tonstatus)
+        _direkt_setzen(self.kanal, "Kanalaktivität · —")
+
+    def _bedienung(self):
+        bereit = self.prüfung is not None and self.prüfung.bereit
+        belegt = self.aktiv or self.suche is not None or bool(self.prüfung and self.prüfung.isRunning())
+        self.stick.setEnabled(not belegt)
+        self._gain_bedienung()
+        self.fenster.erweitert.setEnabled(not belegt)
+        _direkt_setzen(self.knopf, "Stopp" if self.aktiv else "Starten")
+        self.knopf.setEnabled(self.aktiv or (bereit and not belegt))
+        for feld in (self.modus, self.wahl):
+            feld.setEnabled(bereit and not belegt)
+
+    def _stick_testen(self):
+        _direkt_setzen(self.status, "Prüfe Stick und Audioausgabe …")
+        self.index = self.fenster._current_device_info()[1] or 0
+        if self.prüfung:
+            self.prüfung.deleteLater()
+        self.prüfung = Stickprüfung(self.index, self)
+        self.prüfung.finished.connect(self._bereit)
+        self.prüfung.start()
+        self._bedienung()
+
+    def _bereit(self):
+        self._stufen_laden()
+        if self.prüfung.bereit:
+            _direkt_setzen(self.stick, "Stick bereit")
+            _direkt_setzen(self.status, f"SDR {self.index} · Bereich oder Einzelfrequenz wählen.")
+        else:
+            _direkt_setzen(self.stick, "Stick starten")
+            _direkt_setzen(self.status, "Kein Empfang. Stick, Treiber und Belegung prüfen.")
+        self._bedienung()
+
+    def _stufen_laden(self):
+        self.profil_gain = _resolve_gain_value(self.fenster.config.get("gain", "max"))
+        stufen = self.prüfung.stufen
+        self.stufenwahl.clear()
+        with QtCore.QSignalBlocker(self.verstärker):
+            self.verstärker.setChecked(False)
+        for wert in stufen:
+            self.stufenwahl.addItem(direkttext(f"{wert:.1f} dB".replace(".", ",")), wert)
+        if stufen:
+            ziel = min(stufen, key=lambda wert: abs(wert - self.profil_gain - 8))
+            self.stufenwahl.setCurrentIndex(stufen.index(ziel))
+
+    def _tunerwert(self):
+        if self.tuner_agc.isChecked():
+            return 0.0
+        return self.stufenwahl.currentData() if self.verstärker.isChecked() else self.profil_gain
+
+    def _gain_bedienung(self):
+        bereit = bool(self.prüfung and self.prüfung.bereit and not self.prüfung.isRunning()
+                      and self.suche is None)
+        self.tuner_agc.setEnabled(bereit)
+        möglich = bereit and not self.tuner_agc.isChecked() and self.stufenwahl.count() > 0
+        self.verstärker.setEnabled(möglich)
+        manuell = self.verstärker.isChecked()
+        self.stufenwahl.setEnabled(möglich and manuell)
+        if self.tuner_agc.isChecked():
+            _direkt_setzen(self.verstärker, "Tuner automatisch")
+            return
+        if hasattr(self, "profil_gain"):
+            wert = self.stufenwahl.currentData() if manuell else self.profil_gain
+            text = "Tuner manuell" if manuell else "Tuner · Profil"
+            stufe = f"{wert:.1f} dB".replace(".", ",") if wert else "Auto"
+            _direkt_setzen(self.verstärker, f"{text} ({stufe})")
+
+    def _gain_wechsel(self):
+        self.fenster.config["tuner_agc"] = self.tuner_agc.isChecked()
+        self._gain_bedienung()
+        if not self.aktiv or self.suche:
+            return
+        wert = self._tunerwert()
+        if wert == self.gain:
+            return
+        self.gain = wert
+        if self.dekoder:
+            self.wechsel.stop()
+            self.warteschlange.insert(0, self.eintrag)
+            self._weiter()
+
+    def _pegel_leeren(self):
+        if self.messreihe is not None:
+            self._messende("Messung abgebrochen · Empfang unterbrochen")
+        self.pegelzeit = None
+        self.balken.messen(None)
+        _direkt_setzen(self.s_wert, "S-Meter\n—")
+        _direkt_setzen(self.pegelwert, "— dBFS")
+        self.abgleich.setEnabled(False)
+
+    def _messprofil(self):
+        if not self.gain or self.tuner_agc.isChecked() or not hasattr(self, "hz"):
+            return None
+        return f"{self.index}:{self.hz}:{self.gain:.1f}"
+
+    def _automatisch_messen(self):
+        if self.messreihe is not None:
+            self._messende("Messung abgebrochen")
+            return
+        profil = self._messprofil()
+        if not profil or self.pegelzeit is None:
+            return
+        norm = -93 if self.hz > 30000000 else -73
+        antwort = QtWidgets.QMessageBox.question(
+            self, direkttext("S9 automatisch messen"),
+            übersetzen("Liegt ein konstantes Referenzsignal mit {norm} dBm direkt am Stick an?\n"
+                       "{kanal} · Verstärkung {wert:.1f} dB\n\n"
+                       "Nur mit bekannter Eingangsleistung starten. Normaler Funkempfang ist ungeeignet. "
+                       "Bei stabilem Pegel ersetzen 25 Messwerte den bisherigen Abgleich.",
+                       norm=norm, kanal=direkttext(self.sendertext), wert=self.gain),
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
+        if (antwort == QtWidgets.QMessageBox.Yes and profil == self._messprofil()
+                and self.aktiv and self.pegelzeit is not None):
+            self.messreihe = (profil, [])
+            self.manuell.setEnabled(False)
+            _direkt_setzen(self.automatik, "Messung abbrechen")
+            _direkt_setzen(self.messhinweis, "S9-Abgleich läuft · 0/25")
+            self.messhinweis.show()
+
+    def _messende(self, meldung):
+        self.messreihe = None
+        self.manuell.setEnabled(True)
+        _direkt_setzen(self.automatik, "S9 automatisch messen…")
+        _direkt_setzen(self.messhinweis, meldung)
+
+    def _messpunkt(self, profil, wert):
+        ziel, werte = self.messreihe
+        if ziel != profil or time.monotonic() - self.pegelzeit > 1.5:
+            self._messende("Abgleich abgebrochen · Empfang oder Einstellung geändert")
+            return
+        if not -120 < wert < -3:
+            self._messende("Abgleich abgebrochen · Pegel außerhalb des Messbereichs")
+            return
+        werte.append(wert)
+        _direkt_setzen(self.messhinweis, f"S9-Abgleich läuft · {len(werte)}/25")
+        if len(werte) == 25:
+            if max(werte) - min(werte) > 2:
+                self._messende("Pegel schwankt um mehr als 2 dB · Abgleich unverändert")
+                return
+            referenz = round(sorted(werte)[12], 1)
+            self.fenster.config.setdefault("s9_referenzen", {})[profil] = referenz
+            self._messende(f"S9 abgeglichen · {self.sendertext} · {self.gain:.1f} dB · {referenz:.1f} dBFS".replace(".", ","))
+
+    def _abgleichen(self):
+        profil = self._messprofil()
+        if not profil or self.pegelzeit is None:
+            return
+        werte = self.fenster.config.setdefault("s9_referenzen", {})
+        norm = -93 if self.hz > 30000000 else -73
+        eingabe, ok = QtWidgets.QInputDialog.getDouble(
+            self, direkttext("S9-Abgleich"),
+            übersetzen("{kanal} · Tuner {wert:.1f} dB\n"
+                       "Gemessenen Kanalpegel bei {norm} dBm am Eingang in dBFS eintragen.\n"
+                       "Nur mit bekanntem Referenzsignal abgleichen. 0 setzt den Wert zurück.",
+                       kanal=direkttext(self.sendertext), wert=self.gain, norm=norm),
+            float(werte.get(profil, -40)), -120, 0, 1)
+        if ok:
+            self.messhinweis.hide()
+            if eingabe == 0:
+                werte.pop(profil, None)
+            else:
+                werte[profil] = eingabe
+
+    def _pegel(self, wert):
+        if self.sender() is not self.dekoder or not self.aktiv:
+            return
+        profil = self._messprofil()
+        if self.messreihe is not None:
+            self._messpunkt(profil, wert)
+        if not math.isfinite(wert):
+            return
+        self.pegelzeit = time.monotonic()
+        referenz = self.fenster.config.get("s9_referenzen", {}).get(profil)
+        abgeglichen = isinstance(referenz, (float, int)) and -120 <= referenz < 0
+        anzeige = self.balken.messen(wert, referenz if abgeglichen else -40.0)
+        _direkt_setzen(self.s_wert, ("S-Meter" if abgeglichen else "S relativ") + "\n" + anzeige)
+        self.abgleich.setEnabled(bool(profil))
+        _direkt_setzen(self.pegelwert, f"{wert:.1f} dBFS".replace(".", ","))
+
+    def _unternehmen_aktivieren(self, index):
+        hz = self.unternehmen.itemData(index)
+        if hz is not None:
+            with QtCore.QSignalBlocker(self.frequenz):
+                self.frequenz.setValue(hz / 1e6)
+
+    def _manuelle_frequenz(self, wert):
+        self.unternehmen.setCurrentIndex(0)
+
+    def _netz_merken(self, hz, netz, quelle):
+        self.funde_geändert = True
+        if quelle:
+            self.empfangsprofile[hz] = {
+                feld: quelle[feld] for feld in ("probe_frequency_hz", "xlate_hz", "iq_mode")
+                if feld in quelle
+            }
+        netze = self.netzverzeichnis.setdefault(hz, set())
+        if netz in netze or (netz is None and self.unternehmen.findData(hz) >= 0):
+            return
+        if netz is not None:
+            netze.add(netz)
+        gewählt = self.unternehmen.currentData()
+        with QtCore.QSignalBlocker(self.unternehmen):
+            self.unternehmen.removeItem(self.unternehmen.findData(hz))
+            namen = " / ".join(sorted(
+                f"{NETZINHABER.get((land, nummer), 'Inhaber unbekannt')} ({land}/{nummer})"
+                for land, nummer in netze))
+            text = (namen or "Netzkennung unbekannt") + f" · {hz / 1e6:.4f} MHz".replace(".", ",")
+            position = 1
+            while position < self.unternehmen.count() and self.unternehmen.itemText(position).casefold() < text.casefold():
+                position += 1
+            self.unternehmen.insertItem(position, direkttext(text), hz)
+            self.unternehmen.setItemData(position, text, QtCore.Qt.UserRole + 20)
+            self.unternehmen.setItemData(position, direkttext(text), QtCore.Qt.ToolTipRole)
+            self.unternehmen.setCurrentIndex(self.unternehmen.findData(gewählt) if gewählt else 0)
+
+    def _kanalwahl(self, zeile, spalte):
+        if self.modus.isEnabled():
+            self.modus.setCurrentIndex(1)
+            hz = self.tabelle.item(zeile, 0).data(QtCore.Qt.UserRole)
+            self.frequenz.setValue(hz / 1e6)
+            self.unternehmen.setCurrentIndex(max(0, self.unternehmen.findData(hz)))
+
+    def _suchen(self, text):
+        for feld in self.kennungen.values():
+            feld.setHidden(text.strip().casefold() not in feld.text().casefold())
+
+    def _merken(self, art, wert):
+        if (art, wert) in self.kennungen:
+            return
+        feld = QtWidgets.QListWidgetItem(f"{direkttext(art)}  {wert}")
+        feld.setData(QtCore.Qt.UserRole, (art, wert))
+        feld.setCheckState(QtCore.Qt.Unchecked)
+        self.kennungen[art, wert] = feld
+        self.liste.addItem(feld)
+        feld.setHidden(self.suchtext.text().strip().casefold() not in feld.text().casefold())
+        self._filtertitel()
+
+    def _alle(self):
+        with QtCore.QSignalBlocker(self.liste):
+            for feld in self.kennungen.values():
+                feld.setCheckState(QtCore.Qt.Unchecked)
+        self.suchtext.clear()
+        self.auswahl.clear()
+        self._filterinfo()
+
+    def _filtern(self, feld):
+        schlüssel = tuple(feld.data(QtCore.Qt.UserRole))
+        if feld.checkState() == QtCore.Qt.Checked:
+            self.auswahl.add(schlüssel)
+        else:
+            self.auswahl.discard(schlüssel)
+        self._filterinfo()
+
+    def _filtertitel(self):
+        anzahl = len(self.kennungen)
+        _direkt_setzen(self.filterknopf, f"Kennungen · {len(self.auswahl)} von {anzahl}" if self.auswahl else f"Alle Kennungen ({anzahl})")
+
+    def _filterinfo(self):
+        self._filtertitel()
+        self.alle.setEnabled(bool(self.auswahl))
+        _direkt_setzen(self.filterinfo,
+            "Auswahl gilt auf allen Frequenzen. Audio ohne Kennung bleibt stumm."
+            if self.auswahl else "Unverschlüsseltes Audio automatisch"
+        )
+        self.aktuell = {}
+        self.tonzeit = 0
+        if self.auswahl:
+            if self.dekoder is not None:
+                self.dekoder.direktpuffer = None
+            self.spieler.stop()
+            self.rufanzeige.rufe.clear()
+        elif self.dekoder is not None and self.dekoder.direktton and not self.spieler._stream:
+            self._ton_starten(self.dekoder)
+        if hasattr(self, "letzte"):
+            _direkt_setzen(self.letzte, "Warte auf passende Meldungen …")
+
+    def _umschalten(self):
+        if self.aktiv:
+            self.stoppen()
+            return
+        self.aktiv = True
+        self._bedienung()
+        self.ppm = self.fenster.ppm_spin.value()
+        self.profil_gain = _resolve_gain_value(self.fenster.config.get("gain", "max"))
+        self.gain = self._tunerwert()
+        self._gain_bedienung()
+        self.einzeln = self.modus.currentIndex() == 1
+        self.daten.clear()
+        self.netze.clear()
+        self.netztreffer.clear()
+        self.zeilen.clear()
+        self.tabelle.setRowCount(0)
+        self.protokoll.clear()
+        self.sds_fenster.leeren()
+        self.verlauf.clear()
+        self.meldungen.clear()
+        _direkt_setzen(self.letzte, "Noch keine Kennung empfangen")
+        self.ablage = os.path.expanduser(datetime.now().strftime("~/TetraScans/Empfang_%Y%m%d_%H%M%S_%f.csv"))
+        _direkt_setzen(self.datei, "Lokale Übersicht · " + self.ablage)
+        self.warteschlange = []
+        self.bestätigt = set()
+        if self.einzeln:
+            hz = self.unternehmen.currentData()
+            self.warteschlange.append({"frequency_hz": hz or round(self.frequenz.value()*1e6),
+                                       **self.empfangsprofile.get(hz, {})})
+        self._weiter()
+
+    def _weiter(self):
+        if not self.aktiv:
+            return
+        self._trennen()
+        if not self.warteschlange:
+            self.bestätigt.clear()
+            _direkt_setzen(self.status, "Suche nach TETRA-Kanälen …")
+            self.suche = TetraSignalSearchWorker(
+                ranges=[self.bereich.currentData()], device_id=self.index, ppm=self.ppm,
+                gain=self.gain, scan_seconds=5, probe_seconds=4, max_candidates=None, parent=self)
+            self.suche.log.connect(self._fortschritt)
+            self.suche.candidate.connect(self._kandidat)
+            self.suche.finished.connect(self._suchende)
+            self._gain_bedienung()
+            self.suche.start()
+            return
+        eintrag = self.warteschlange.pop(0)
+        self.eintrag = eintrag
+        self.hz = round(eintrag["frequency_hz"])
+        _direkt_setzen(self.netzinfo, "Netzkennung · " + self._netztext(self.hz))
+        self.netzinfo.show()
+        _direkt_setzen(self.empfangsanzeige, "Empfangsqualität · warte auf CRC-Prüfungen")
+        self.empfangsanzeige.show()
+        self.sendertext = f"{self.hz/1e6:.4f} MHz".replace(".", ",")
+        _direkt_setzen(self.status, "Empfang · " + self.sendertext + (
+            " · Einzelfrequenz" if self.einzeln else f" · {len(self.bestätigt)} Kanäle · Wechsel nach 30 Sekunden"))
+        d = self.dekoder = TetraDecoder(ppm=self.ppm, parent=self)
+        d.device_id = self.index
+        d.gain = self.gain
+        d.tune_frequency_hz = eintrag.get("probe_frequency_hz", self.hz)
+        d.xlate_hz = eintrag.get("xlate_hz", 0)
+        d.iq_mode = eintrag.get("iq_mode", "normal")
+        d.audio_requested = self.prüfung.ton
+        d.requested_audio_mode = "safe"
+        d.direktton = bool(d.audio_requested)
+        self.tonstatus = "Warte auf unverschlüsseltes Audio" if d.audio_requested else "Sprachdecoder fehlt"
+        if d.direktton and not self.auswahl:
+            self._ton_starten(d)
+        d.output.connect(self._daten)
+        d.pegel.connect(self._pegel)
+        d.audio.connect(self._ton)
+        d.encrypted.connect(self._stumm)
+        d.finished.connect(self._ende)
+        d.start(self.hz)
+        if not self.einzeln:
+            self.wechsel.start(30000)
+
+    def _fortschritt(self, text):
+        if self.aktiv:
+            _direkt_setzen(self.status, text)
+
+    def _kandidat(self, info):
+        if self.aktiv and info.get("confirmed"):
+            _, unten, oben = self.bereich.currentData()
+            hz = info.get("probe_frequency_hz", info["frequency_hz"])
+            if unten <= hz <= oben and hz not in self.bestätigt:
+                self.bestätigt.add(hz)
+                self.warteschlange.append(info)
+                self._netz_merken(round(info["frequency_hz"]), None, info)
+                for zeile in info.get("lines", []):
+                    self._sammeln(round(info["frequency_hz"]), zeile, False, info)
+
+    def _suchende(self):
+        self.suche.deleteLater()
+        self.suche = None
+        self._bedienung()
+        if self.aktiv:
+            if self.warteschlange:
+                self._weiter()
+            else:
+                _direkt_setzen(self.status, "Kein Kanal bestätigt. Neue Suche in 10 Sekunden.")
+                self.wechsel.start(10000)
+
+    def _daten(self, zeile):
+        if self.sender() is self.dekoder and self.aktiv:
+            self._sammeln(self.hz, zeile, True)
+
+    def _netztext(self, hz):
+        netze = (self.netze if self.ablage else self.netzverzeichnis).get(hz, set())
+        if not netze:
+            return "Noch unbekannt"
+        return " / ".join(f"{land}/{netz} · {NETZINHABER.get((land, netz), 'Inhaber unbekannt')}"
+                          for land, netz in sorted(netze))
+
+    def _sammeln(self, hz, zeile, live, profil=None):
+        if "CRC=0" in zeile or _tetra_line_indicates_encryption(zeile):
+            return
+        if "TMB-SAP SYNC" in zeile:
+            netz = netzkennung(zeile)
+            if not netz or not all(netz):
+                return
+            fund = hz, netz
+            self.netztreffer[fund] = self.netztreffer.get(fund, 0) + 1
+            if self.netztreffer[fund] != 3:
+                return
+            self.netze.setdefault(hz, set()).add(netz)
+            self._netz_merken(hz, netz, profil or getattr(self, "eintrag", None))
+            if live:
+                _direkt_setzen(self.netzinfo, "Netzkennung · " + self._netztext(hz))
+            for eintrag in self.daten:
+                if eintrag[0] == hz:
+                    self.geändert[eintrag] = None
+            zeile = f"MCC {netz[0]} MNC {netz[1]}"
+        kennungen = empfangskennungen(zeile)
+        for art, wert in sorted(kennungen):
+            self._merken(art, wert)
+        if self.auswahl:
+            kennungen &= self.auswahl
+            if not kennungen:
+                return
+        zeit = datetime.now().strftime("%H:%M:%S")
+        typ = _decoder_line_type(zeile)
+        if kennungen or typ in ("SDS", "Mobilität", "Rufsteuerung") or "Traffic" in zeile:
+            frequenz = f"{hz/1e6:.4f}".replace(".", ",")
+            kopf = f"{zeit}  ·  {frequenz} MHz  ·  "
+            anzeige = self.rufanzeige if live and not self.auswahl else None
+            text = meldungstext(zeile, self.telegrammfolgen, hz, anzeige)
+            if "RESOURCE" in zeile and "CRC=0" not in zeile:
+                self.sds_fenster.aufnehmen(kopf, text)
+            if anzeige:
+                self._rufliste_aktualisieren()
+            self.meldungen.append((kopf, typ, meldungsart(text, typ), text, zeile.strip()))
+        for art, wert in sorted(kennungen):
+            schlüssel = hz, art, wert
+            anzahl = self.daten.get(schlüssel, (0, ""))[0]
+            self.daten[schlüssel] = anzahl + 1, zeit
+            if not self.einzeln:
+                self.netzverzeichnis.setdefault(hz, set())
+                bisher = self.bereichsdaten.get(schlüssel, (0, ""))[0]
+                self.bereichsdaten[schlüssel] = bisher + 1, zeit
+                self.funde_geändert = True
+            self.geändert.pop(schlüssel, None)
+            self.geändert[schlüssel] = None
+            if live:
+                self.aktuell[art] = wert, time.monotonic()
+
+    def _ton_starten(self, dekoder):
+        if not self.spieler.start(record=False):
+            dekoder.direktton = False
+            self.tonstatus = "Audioausgang nicht verfügbar"
+            return
+        dekoder.direktpuffer = self.spieler.puffer
+        self.tonbytes = self.maximum = 0
+
+    def _stumm(self):
+        if self.sender() is self.dekoder:
+            self.dekoder.direktpuffer = None
+            self.rufanzeige.rufe.clear()
+            self.spieler.stop()
+            self.tonzeit = 0
+            self.tonstatus = "Verschlüsselung erkannt · stumm"
+
+    def _ton(self, daten):
+        if self.auswahl or self.sender() is not self.dekoder or not self.aktiv or not daten:
+            return
+        if not self.spieler._stream and not self.spieler.start(record=False):
+            self.tonstatus = "Audioausgang nicht verfügbar"
+            return
+        self.spieler.process(daten)
+
+    def _alle_meldungen(self):
+        for aktion in self.meldungsfilter.values():
+            with QtCore.QSignalBlocker(aktion):
+                aktion.setChecked(False)
+        self._filter_aktualisieren()
+
+    def _filter_aktualisieren(self):
+        self.verborgen = {art for art, aktion in self.meldungsfilter.items() if aktion.isChecked()}
+        self.fenster.config["ausgeblendete_meldungen"] = sorted(self.verborgen)
+        anzahl = len(self.verborgen)
+        _direkt_setzen(self.ausblenden, f"Ausblenden ({anzahl})" if anzahl else "Ausblenden")
+        self.ausblenden.setToolTip(direkttext("\n".join(MELDUNGSARTEN[art] for art in sorted(self.verborgen))
+                                   or "Markierte Meldungsarten werden nur im Protokoll ausgeblendet."))
+        self.alles_zeigen.setEnabled(bool(anzahl))
+        self.protokoll.setPlaceholderText(direkttext("Filter aktiv · Keine sichtbaren Meldungen."
+                                          if anzahl else "Hier erscheinen Steuerdaten und Textmeldungen."))
+        self._ansicht_wechseln()
+
+    def _sichtbarer_text(self, einträge):
+        roh = self.rohdaten.isChecked()
+        zeilen = []
+        for kopf, typ, art, text, daten in einträge:
+            if art in self.verborgen:
+                continue
+            inhalt = text if text == daten else direkttext(text)
+            if roh:
+                inhalt = direkttext(typ) + "  ·  " + daten
+            zeilen.append(direkttext(kopf) + inhalt)
+        return "\n".join(zeilen)
+
+    def _ansicht_wechseln(self):
+        self.protokoll.setPlainText(self._sichtbarer_text(self.verlauf))
+        leiste = self.protokoll.verticalScrollBar()
+        leiste.setValue(leiste.maximum())
+
+    def _anzeigen(self):
+        jetzt = time.monotonic()
+        if self.aktiv and self.dekoder is not None:
+            _direkt_setzen(self.empfangsanzeige, self.dekoder.empfangsqualität.anzeige())
+        if self.pegelzeit is not None and jetzt - self.pegelzeit > 1.5:
+            self._pegel_leeren()
+        if self.spieler._stream:
+            menge, zeit, spitze, maximum = self.spieler.puffer.pegel()
+            if zeit is not None and menge != self.tonbytes:
+                self.tonbytes, self.tonzeit, self.maximum = menge, zeit, maximum
+                self.letzter_ton = time.strftime("%H:%M:%S", time.localtime(time.time() - (jetzt - zeit)))
+                art = "Audio" if spitze else "Digitale Stille"
+                self.tontext = f"{art} · {self.letzter_ton} · 8 kHz mono · Spitze {spitze / 32768:.1%}"
+                self.tonstatus = "Warte auf weitere Audiodaten"
+        ton = self.tontext if self.tonzeit and jetzt-self.tonzeit < 1 else self.tonstatus
+        _direkt_setzen(self.audio, "Kennungsfilter · stumm" if self.auswahl else ton)
+        _direkt_setzen(self.sprecher, self.rufanzeige.text())
+        if self.spieler._stream and self.tonbytes:
+            qualität, ausgegeben = self.spieler.puffer.anzeige()
+            _direkt_setzen(self.tonqualität, qualität)
+            _direkt_setzen(self.bilanz, f"Ausgegeben {ausgegeben/16000:.2f} s   ·   Maximalpegel {self.maximum/32768:.1%}   ·   Zuletzt {self.letzter_ton}")
+        elif not self.spieler._stream:
+            _direkt_setzen(self.tonqualität, f"Audio bereit · Vorpuffer {Audiopuffer.START_MS} ms · {DecodedAudioPlayer.BLOCK_MS} ms je Block" if not self.auswahl else "Audio stumm")
+        aktiv = [f"{art} {wert}" for art, (wert, zeit) in self.aktuell.items() if jetzt-zeit < 3]
+        _direkt_setzen(self.kanal, "Kanalaktivität · " + ("   ·   ".join(aktiv) or "—"))
+        if self.meldungen:
+            self.verlauf.extend(self.meldungen)
+            sichtbar = self._sichtbarer_text(self.meldungen)
+            if sichtbar:
+                self.protokoll.appendPlainText(sichtbar)
+            self.meldungen.clear()
+            leiste = self.protokoll.verticalScrollBar()
+            leiste.setValue(leiste.maximum())
+        self._funde_speichern()
+        if not self.geändert:
+            return
+        for schlüssel in self.geändert:
+            hz, art, wert = schlüssel
+            reihe = self.zeilen.setdefault(schlüssel, len(self.zeilen))
+            if reihe == self.tabelle.rowCount():
+                self.tabelle.insertRow(reihe)
+            for spalte, inhalt in enumerate((f"{hz/1e6:.4f} MHz".replace(".", ","), art, wert, *self.daten[schlüssel], self._netztext(hz))):
+                feld = QtWidgets.QTableWidgetItem(direkttext(inhalt))
+                feld.setData(QtCore.Qt.UserRole + 20, str(inhalt))
+                if spalte == 5:
+                    feld.setToolTip(feld.text())
+                feld.setData(QtCore.Qt.UserRole, hz)
+                self.tabelle.setItem(reihe, spalte, feld)
+        self.tabelle.doItemsLayout()
+        self.tabelle.scrollToItem(self.tabelle.item(reihe, 0), QtWidgets.QAbstractItemView.EnsureVisible)
+        anzahl, zeit = self.daten[schlüssel]
+        _direkt_setzen(self.letzte, f"Zuletzt · {zeit} · {hz/1e6:.4f} MHz · {art} {wert} · {anzahl} Meldungen".replace(".", ","))
+        self.geändert.clear()
+        if not self.ablage:
+            return
+        try:
+            os.makedirs(os.path.dirname(self.ablage), exist_ok=True)
+            with open(self.ablage+".tmp", "w", encoding="utf-8-sig", newline="") as datei:
+                ausgabe = csv.writer(datei, delimiter=";")
+                ausgabe.writerow(["Frequenz (Hz)", "Typ", "Kennung", "Meldungen", "Zuletzt", "Netzinhaber"])
+                for schlüssel, werte in self.daten.items():
+                    ausgabe.writerow((*schlüssel, *werte, self._netztext(schlüssel[0])))
+            os.replace(self.ablage+".tmp", self.ablage)
+        except OSError:
+            _direkt_setzen(self.datei, "Speichern fehlgeschlagen · " + self.ablage)
+
+    def _ende(self):
+        if self.sender() is self.dekoder:
+            self.stoppen()
+            _direkt_setzen(self.status, "Decoder beendet. Stick und Decoderinstallation prüfen.")
+
+    def _trennen(self):
+        if self.dekoder:
+            alt, self.dekoder = self.dekoder, None
+            alt.direktpuffer = None
+            alt.stop()
+            alt.deleteLater()
+        self.spieler.stop()
+        self._zurücksetzen()
+
+    def stoppen(self):
+        self.aktiv = False
+        self.wechsel.stop()
+        if self.suche:
+            self.suche.stop()
+        self._trennen()
+        self._anzeigen()
+        _direkt_setzen(self.status, "Empfang gestoppt · Doppelklick auf eine Kennung übernimmt die Frequenz.")
+        self._bedienung()
+
 
 
 class MainWindow(QtWidgets.QMainWindow):
@@ -3974,7 +5394,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(APP_WINDOW_TITLE)
-        self.resize(900, 700)
+        fläche = self.screen().availableGeometry()
+        self.resize(min(1240, int(fläche.width() * 0.94)), min(840, int(fläche.height() * 0.9)))
         self.app_icon = _create_app_icon()
         self.setWindowIcon(self.app_icon)
         app = QtWidgets.QApplication.instance()
@@ -3993,6 +5414,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.freq_label = QtWidgets.QLabel("Frequenz: k. A.")
 
         self.canvas = SpectrumCanvas()
+        if sys.platform == "win32":
+            _hinweis_setzen(self.canvas, "Windows: Spitzenpegel je Messintervall (rtl_power -P).")
         self.log = QtWidgets.QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setLineWrapMode(QtWidgets.QPlainTextEdit.WidgetWidth)
@@ -4076,6 +5499,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.monitor_timer.timeout.connect(self._run_monitoring_cycle)
 
         self.tabs = QtWidgets.QTabWidget()
+        self.tabs.setUsesScrollButtons(True)
         self._build_modern_tabs()
 
         central = QtWidgets.QWidget()
@@ -4107,11 +5531,17 @@ class MainWindow(QtWidgets.QMainWindow):
         self.dec_audio_player = DecodedAudioPlayer(parent=self)
         self._encrypted_notice_shown = False
 
+        self.startkalibrierung = QtCore.QTimer(self)
+        self.startkalibrierung.setSingleShot(True)
+        self.startkalibrierung.timeout.connect(self._start_calibration_on_start)
+        self.phasenwechsel = QtCore.QTimer(self)
+        self.phasenwechsel.setSingleShot(True)
+        self.phasenwechsel.timeout.connect(self._run_decode_phase)
+        self.zyklusende = QtCore.QTimer(self)
+        self.zyklusende.setSingleShot(True)
+        self.zyklusende.timeout.connect(self._zyklus_beenden)
         self.scheduler_timer = QtCore.QTimer(self)
         self.scheduler_timer.timeout.connect(self.run_scheduled_cycle)
-
-        if self.config.get("theme") == "dark":
-            self.apply_theme("dark")
 
         self.update_scheduler()
 
@@ -4139,9 +5569,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.start_btn.clicked.connect(self.start)
         self.stop_btn.clicked.connect(self.stop)
         self.freq_list.itemDoubleClicked.connect(self._select_frequency_from_list)
-        self.scanner.spectrum_ready.connect(self.canvas.update_spectrum)
         self.scanner.spectrum_ready.connect(self._update_scan_results)
         self.scanner.frequency_selected.connect(self.update_frequency)
+        self.scanner.scanfehler.connect(self._scanfehler)
 
         self.decoder.output.connect(self._append_tetra)
         self.decoder.meldung.connect(self._append_decoder_meldung)
@@ -4211,9 +5641,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self._load_talkgroups_from_config()
         self._load_selected_talkgroups_from_config()
         self._update_talkgroups_table()
+        self._refresh_dashboard_status()
 
         self.talkgroup_table.itemChanged.connect(self._handle_talkgroup_selection_change)
 
+        if CONFIG_FILE in _ladefehler:
+            QtWidgets.QMessageBox.warning(self, "TETRA Decode", anzeigetext(
+                "Profil nicht lesbar. Änderungen werden bis zum Neustart nicht gespeichert."
+            ))
         self.setup_worker = None
         missing_cmds, missing_mods, missing_optional = SetupWorker.detect_missing_requirements()
         decoder_notice = SetupWorker.decoder_notice()
@@ -4250,7 +5685,45 @@ class MainWindow(QtWidgets.QMainWindow):
                 )
 
         if self.config.get("calibrate_on_start", False):
-            QtCore.QTimer.singleShot(1500, self._start_calibration_on_start)
+            self.startkalibrierung.start(1500)
+
+    def schnellstart_einrichten(self):
+        self.erweitert = QtWidgets.QCheckBox("Erweitert")
+        self.schnell = Schnellstart(self)
+        layout = self.centralWidget().layout()
+        kopf = QtWidgets.QHBoxLayout()
+        self.direkttitel = QtWidgets.QLabel()
+        self.direkttitel.setObjectName("appTitle")
+        kopf.addWidget(self.direkttitel)
+        kopf.addStretch()
+        self.sprachwahl_oben = QtWidgets.QComboBox()
+        for i in range(self.sprachwahl.count()):
+            self.sprachwahl_oben.addItem(self.sprachwahl.itemText(i), self.sprachwahl.itemData(i))
+        self.sprachwahl_oben.setCurrentIndex(self.sprachwahl.currentIndex())
+        self.sprachwahl_oben.currentIndexChanged.connect(self.sprachwahl.setCurrentIndex)
+        kopf.addWidget(self.sprachwahl_oben)
+        kopf.addWidget(self.erweitert)
+        layout.insertLayout(0, kopf)
+        self._kopf_übersetzen()
+        layout.insertWidget(1, self.schnell)
+        self.tabs.hide()
+        self.startkalibrierung.stop()
+        self.erweitert.toggled.connect(self._ansicht)
+
+    def _kopf_übersetzen(self):
+        self.direkttitel.setText(direkttext("TETRA · Direktempfang"))
+        self.erweitert.setText(direkttext("Erweitert"))
+        self.sprachwahl_oben.setAccessibleName(anzeigetext("Sprache:").rstrip(":"))
+        self.sprachwahl_oben.setToolTip(self.sprachwahl.toolTip())
+        with QtCore.QSignalBlocker(self.sprachwahl_oben):
+            self.sprachwahl_oben.setCurrentIndex(self.sprachwahl.currentIndex())
+
+    def _ansicht(self, erweitert):
+        if not erweitert:
+            self.stop(wait=True)
+        self.tabs.setVisible(erweitert)
+        self.direkttitel.setVisible(not erweitert)
+        self.schnell.setVisible(not erweitert)
 
     def _sprachtexte_erfassen(self):
         """Erfasst ausschließlich Beschriftungen; Eingaben und Empfangsdaten bleiben Daten."""
@@ -4290,6 +5763,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 widget.setToolTip(anzeigetext(widget._sprachhinweis))
         for index, text in enumerate(self._tabtexte):
             self.tabs.setTabText(index, anzeigetext(text))
+            self.tabs.widget(index).anordnen()
         for name, texte in self._kombotexte.items():
             widget = getattr(self, name)
             sperre = QtCore.QSignalBlocker(widget)
@@ -4310,13 +5784,18 @@ class MainWindow(QtWidgets.QMainWindow):
                     item.setToolTip(text if limit and len(text) > limit else "")
             del sperre
         self.filter_edit.setPlaceholderText(anzeigetext("Regex-Filter"))
-        self.canvas.ax.set_xlabel(anzeigetext("Frequenz [Hz]"))
-        self.canvas.ax.set_ylabel(anzeigetext("Leistung [dB]"))
-        self.canvas.draw_idle()
+        self.canvas.update_spectrum(*self.canvas.line.get_data())
+        self._frequenzliste_anzeigen()
+        if getattr(self, "current_frequency", None):
+            self._frequenz_anzeigen(self.current_frequency)
         self.stats_ax.set_xlabel(anzeigetext("Pakettyp"))
         self.stats_ax.set_ylabel(anzeigetext("Anzahl"))
         self.stats_canvas.draw_idle()
         self.footer_label.setText(copyright_text())
+        self.sds_fenster.übersetzen()
+        if hasattr(self, "schnell"):
+            self._kopf_übersetzen()
+            self.schnell.übersetzen()
 
     def _sprache_wechseln(self, index):
         sprache = self.sprachwahl.itemData(index)
@@ -4326,10 +5805,26 @@ class MainWindow(QtWidgets.QMainWindow):
         self.config["language"] = sprache
         self._oberfläche_übersetzen()
         self._refresh_dashboard_status()
-        save_config(self.config)
+        self._profil_speichern()
 
     def _build_modern_tabs(self):
         """Erstellt die moderne Hauptoberfläche."""
+
+        gruppen = {}
+
+        def gruppieren(seite, leiste, trennung):
+            paar = QtWidgets.QHBoxLayout()
+            for anzahl in (trennung, leiste.count() - trennung):
+                teil = QtWidgets.QHBoxLayout()
+                for _ in range(anzahl):
+                    element = leiste.takeAt(0)
+                    if element.widget() is not None:
+                        teil.addWidget(element.widget())
+                    else:
+                        teil.addItem(element)
+                paar.addLayout(teil)
+            gruppen.setdefault(seite, []).append(paar)
+            seite.layout().addLayout(paar)
 
         def standard_layout(widget):
             layout = QtWidgets.QVBoxLayout(widget)
@@ -4342,12 +5837,13 @@ class MainWindow(QtWidgets.QMainWindow):
             rahmen.setObjectName("statusCard")
             rahmen.setFrameShape(QtWidgets.QFrame.StyledPanel)
             layout = QtWidgets.QVBoxLayout(rahmen)
-            layout.setContentsMargins(14, 12, 14, 12)
+            layout.setContentsMargins(12, 8, 12, 8)
             layout.setSpacing(4)
             titel_label = QtWidgets.QLabel(titel)
             titel_label.setObjectName("statusTitle")
             wert_label = QtWidgets.QLabel(wert)
             wert_label.setObjectName("statusValue")
+            wert_label.setWordWrap(True)
             detail_label = QtWidgets.QLabel(detail)
             detail_label.setObjectName("statusDetail")
             detail_label.setWordWrap(True)
@@ -4357,6 +5853,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return rahmen, wert_label, detail_label
 
         def richte_tabelle_ein(tabelle, stretch_spalte=None):
+            tabelle.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
             tabelle.setAlternatingRowColors(True)
             tabelle.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
             tabelle.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
@@ -4394,6 +5891,7 @@ class MainWindow(QtWidgets.QMainWindow):
         titel = QtWidgets.QLabel(APP_NAME)
         titel.setObjectName("appTitle")
         untertitel = QtWidgets.QLabel(APP_SUBTITLE)
+        untertitel.setWordWrap(True)
         untertitel.setObjectName("appSubtitle")
         titel_block.addWidget(titel)
         titel_block.addWidget(untertitel)
@@ -4463,9 +5961,9 @@ class MainWindow(QtWidgets.QMainWindow):
         actions.addStretch()
         actions.addWidget(self.overview_start_scan_btn)
         actions.addWidget(self.overview_stop_btn)
-        overview_layout.addLayout(actions)
+        gruppieren(tab_overview, actions, 3)
 
-        self.overview_channel_table = QtWidgets.QTableWidget(0, 5)
+        self.overview_channel_table = Datentabelle(0, 5)
         self.overview_channel_table.setHorizontalHeaderLabels(
             ["Frequenz", "Status", "Pegel", "Audio", "Letzte Sichtung"]
         )
@@ -4498,7 +5996,7 @@ class MainWindow(QtWidgets.QMainWindow):
         kanal_toolbar.addWidget(self.tetra_search_btn)
         kanal_toolbar.addWidget(self.tetra_search_stop_btn)
         kanal_toolbar.addWidget(self.decode_selected_signal_btn)
-        channel_layout.addLayout(kanal_toolbar)
+        gruppieren(tab_channels, kanal_toolbar, 4)
 
         suchoptionen_layout = QtWidgets.QHBoxLayout()
         suchoptionen_layout.addWidget(QtWidgets.QLabel("Bereich:"))
@@ -4517,9 +6015,9 @@ class MainWindow(QtWidgets.QMainWindow):
         suchoptionen_layout.addWidget(QtWidgets.QLabel("Max. Kandidaten:"))
         suchoptionen_layout.addWidget(self.max_candidates_spin)
         suchoptionen_layout.addStretch()
-        channel_layout.addLayout(suchoptionen_layout)
+        gruppieren(tab_channels, suchoptionen_layout, 2)
 
-        self.signal_search_table = QtWidgets.QTableWidget(0, 5)
+        self.signal_search_table = Datentabelle(0, 5)
         self.signal_search_table.setHorizontalHeaderLabels(
             ["Frequenz", "Pegel", "Status", "Details", "Audio"]
         )
@@ -4528,12 +6026,18 @@ class MainWindow(QtWidgets.QMainWindow):
         channel_layout.addWidget(self.signal_search_table, 2)
         self.filter_edit = QtWidgets.QLineEdit()
         self.filter_edit.setPlaceholderText("Regex-Filter")
-        channel_layout.addWidget(self.filter_edit)
+        filterzeile = QtWidgets.QHBoxLayout()
+        filterzeile.addWidget(self.filter_edit, 1)
+        self.sds_fenster = SDSFenster(self, filterzeile)
+        channel_layout.addLayout(filterzeile)
         self.tetra_output = QtWidgets.QPlainTextEdit()
         self.tetra_output.setReadOnly(True)
         self.tetra_output.setLineWrapMode(QtWidgets.QPlainTextEdit.WidgetWidth)
         self.tetra_output.setWordWrapMode(QtGui.QTextOption.WrapAtWordBoundaryOrAnywhere)
         self.tetra_output.setMaximumBlockCount(2000)
+        for protokoll in (self.log, self.tetra_output):
+            leiste = protokoll.verticalScrollBar()
+            leiste.rangeChanged.connect(lambda minimum, maximum, balken=leiste: balken.setValue(maximum))
         channel_layout.addWidget(self.tetra_output, 1)
 
         tab_talkgroups = QtWidgets.QWidget()
@@ -4549,12 +6053,13 @@ class MainWindow(QtWidgets.QMainWindow):
         auswahl_layout.addStretch()
         auswahl_layout.addWidget(self.talkgroup_select_all_btn)
         auswahl_layout.addWidget(self.talkgroup_select_none_btn)
-        talk_layout.addLayout(auswahl_layout)
-        self.talkgroup_table = QtWidgets.QTableWidget(0, 5)
+        gruppieren(tab_talkgroups, auswahl_layout, 2)
+        self.talkgroup_table = Datentabelle(0, 6)
         self.talkgroup_table.setHorizontalHeaderLabels(
-            ["Auswahl", "TG-ID/Adresse", "Frequenz", "Treffer", "Letzte Aktivität"]
+            ["Auswahl", "ID", "Frequenz", "Treffer", "Letzte Aktivität", "Zuordnung"]
         )
         richte_tabelle_ein(self.talkgroup_table, stretch_spalte=4)
+        self.talkgroup_table.horizontalHeader().setMinimumSectionSize(108)
         talk_layout.addWidget(self.talkgroup_table)
 
         tab_audio_data = QtWidgets.QWidget()
@@ -4586,9 +6091,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.audio_status_label.setWordWrap(True)
         self.audio_status_label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         audio_bar.addWidget(self.audio_status_label)
-        audio_data_layout.addLayout(audio_bar)
+        gruppieren(tab_audio_data, audio_bar, 5)
 
-        self.decoder_data_table = QtWidgets.QTableWidget(0, 4)
+        self.decoder_data_table = Datentabelle(0, 4)
         self.decoder_data_table.setHorizontalHeaderLabels(
             ["Zeit", "Frequenz", "Typ", "Inhalt"]
         )
@@ -4601,7 +6106,7 @@ class MainWindow(QtWidgets.QMainWindow):
         zellen_widget = QtWidgets.QWidget()
         zellen_layout = QtWidgets.QVBoxLayout(zellen_widget)
         zellen_layout.setContentsMargins(0, 0, 0, 0)
-        self.cell_table = QtWidgets.QTableWidget(0, 5)
+        self.cell_table = Datentabelle(0, 5)
         self.cell_table.setHorizontalHeaderLabels(
             ["Zell-ID", "LAC", "MCC", "MNC", "Frequenz"]
         )
@@ -4632,16 +6137,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self.manual_lock_btn = aktionsknopf("Modus: Automatisch")
         self.manual_lock_btn.setCheckable(True)
         ctl_layout.addWidget(self.manual_lock_btn)
-        spectrum_layout.addLayout(ctl_layout)
+        gruppieren(tab_spectrum, ctl_layout, 4)
         spectrum_layout.addWidget(self.canvas, 2)
-        spectrum_layout.addWidget(QtWidgets.QLabel("Letzte Frequenzen:"))
+        spectrum_layout.addWidget(QtWidgets.QLabel("Stärkste Messpunkte im aktuellen Spektrum"))
+        self.freq_list.setAlternatingRowColors(True)
+        self.freq_list.setUniformItemSizes(True)
+        self.save_png_btn.setEnabled(False)
         spectrum_layout.addWidget(self.freq_list, 1)
         self.save_png_btn.clicked.connect(self.save_spectrum_png)
         self.manual_lock_btn.toggled.connect(self._toggle_manual_lock)
 
         tab_settings = QtWidgets.QWidget()
         settings_layout = standard_layout(tab_settings)
-        settings_split = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
+        settings_split = QtWidgets.QHBoxLayout()
         links = QtWidgets.QWidget()
         rechts = QtWidgets.QWidget()
         f_links = QtWidgets.QFormLayout(links)
@@ -4751,324 +6259,35 @@ class MainWindow(QtWidgets.QMainWindow):
         f_rechts.addRow("Scheduler:", sch_lay)
 
         self.token_edit = QtWidgets.QLineEdit(self.config.get("telegram_token", ""))
+        self.token_edit.setEchoMode(QtWidgets.QLineEdit.Password)
         self.chat_edit = QtWidgets.QLineEdit(self.config.get("telegram_chat", ""))
         f_rechts.addRow("Telegram Token:", self.token_edit)
         f_rechts.addRow("Chat-ID:", self.chat_edit)
         settings_split.addWidget(links)
         settings_split.addWidget(rechts)
-        settings_split.setSizes([520, 520])
-        settings_layout.addWidget(settings_split)
+        for formular in (f_links, f_rechts):
+            formular.setRowWrapPolicy(QtWidgets.QFormLayout.WrapLongRows)
+            formular.setVerticalSpacing(10)
+        gruppen[tab_settings] = [settings_split]
+        settings_layout.addLayout(settings_split)
+        settings_layout.addStretch()
 
         tab_log = QtWidgets.QWidget()
         log_layout = standard_layout(tab_log)
         self.log.setMaximumBlockCount(5000)
         log_layout.addWidget(self.log)
 
-        self.tabs.addTab(tab_overview, "Übersicht")
-        self.tabs.addTab(tab_channels, "Kanäle")
-        self.tabs.addTab(tab_talkgroups, "Sprechgruppen")
-        self.tabs.addTab(tab_audio_data, "Audio && Daten")
-        self.tabs.addTab(tab_network, "Netz")
-        self.tabs.addTab(tab_spectrum, "Spektrum")
-        self.tabs.addTab(tab_settings, "Einstellungen")
-        self.tabs.addTab(tab_log, "Log")
+        def register(seite, titel):
+            self.tabs.addTab(Registerseite(seite, gruppen.get(seite, [])), titel)
 
-    def _build_tabs(self):
-        """Erstellt die Haupt-Tabs inklusive TETRA-Dekodierung."""
-        # Tab 1: Spektrum & Steuerung
-        tab1 = QtWidgets.QWidget()
-        ctl_layout = QtWidgets.QHBoxLayout()
-        ctl_layout.addWidget(self.start_btn)
-        ctl_layout.addWidget(self.stop_btn)
-        ctl_layout.addWidget(self.freq_label)
-        self.save_png_btn = QtWidgets.QPushButton("Spektrum als PNG speichern")
-        ctl_layout.addWidget(self.save_png_btn)
-        self.manual_lock_btn = QtWidgets.QPushButton("Modus: Automatisch")
-        self.manual_lock_btn.setCheckable(True)
-        ctl_layout.addWidget(self.manual_lock_btn)
-
-        v1 = QtWidgets.QVBoxLayout(tab1)
-        v1.addLayout(ctl_layout)
-        v1.addWidget(self.canvas)
-        v1.addWidget(self.log)
-        v1.addWidget(QtWidgets.QLabel("Letzte Frequenzen:"))
-        v1.addWidget(self.freq_list)
-        self.save_png_btn.clicked.connect(self.save_spectrum_png)
-        self.manual_lock_btn.toggled.connect(self._toggle_manual_lock)
-
-        # Tab 2: Audio & Aktivität
-        tab2 = QtWidgets.QWidget()
-        v2 = QtWidgets.QVBoxLayout(tab2)
-        h_led = QtWidgets.QHBoxLayout()
-        h_led.addWidget(QtWidgets.QLabel("Aktivit\u00e4t:"))
-        h_led.addWidget(self.activity_led)
-        h_led.addStretch()
-        v2.addLayout(h_led)
-        self.play_audio_cb = QtWidgets.QCheckBox("Dekodiertes Audio wiedergeben")
-        self.record_audio_cb = QtWidgets.QCheckBox("als WAV speichern")
-        self.audio_status_label = QtWidgets.QLabel("Audio-Status: wartet")
-        v2.addWidget(self.play_audio_cb)
-        v2.addWidget(self.record_audio_cb)
-        v2.addWidget(self.audio_status_label)
-
-        # Tab 3: Einstellungen
-        tab3 = QtWidgets.QWidget()
-        f3 = QtWidgets.QFormLayout(tab3)
-        dev_layout = QtWidgets.QHBoxLayout()
-        dev_layout.addWidget(self.device_box)
-        refresh = QtWidgets.QPushButton("Neu suchen")
-        refresh.clicked.connect(self.refresh_devices)
-        dev_layout.addWidget(refresh)
-        f3.addRow("Ger\u00e4t:", dev_layout)
-        f3.addRow("Frequenzbereich:", self.freq_range_box)
-        self.ppm_spin = QtWidgets.QSpinBox()
-        self.ppm_spin.setRange(-100, 100)
-        self.ppm_spin.setValue(self.config.get("ppm", 0))
-        f3.addRow("PPM:", self.ppm_spin)
-
-        self.ref_freq_spin = QtWidgets.QDoubleSpinBox()
-        self.ref_freq_spin.setRange(24.0, 1800.0)
-        self.ref_freq_spin.setDecimals(4)
-        self.ref_freq_spin.setSingleStep(0.0125)
-        self.ref_freq_spin.setValue(float(self.config.get("calibration_ref_mhz", 99.2)))
-        self.ref_freq_spin.setSuffix(" MHz")
-        f3.addRow("Referenzfrequenz:", self.ref_freq_spin)
-
-        self.cal_span_spin = QtWidgets.QSpinBox()
-        self.cal_span_spin.setRange(5, 500)
-        self.cal_span_spin.setValue(int(self.config.get("calibration_search_khz", 180)))
-        self.cal_span_spin.setSuffix(" kHz")
-        f3.addRow("Suchbreite ±:", self.cal_span_spin)
-
-        kal_layout = QtWidgets.QHBoxLayout()
-        self.ppm_cal_btn = QtWidgets.QPushButton("PPM berechnen")
-        self.gain_cal_btn = QtWidgets.QPushButton("RF-Gain automatisch")
-        self.full_cal_btn = QtWidgets.QPushButton("Start-Kalibrierung")
-        kal_layout.addWidget(self.ppm_cal_btn)
-        kal_layout.addWidget(self.gain_cal_btn)
-        kal_layout.addWidget(self.full_cal_btn)
-        f3.addRow("Kalibrierung:", kal_layout)
-
-        self.calibrate_on_start_cb = QtWidgets.QCheckBox("beim Programmstart")
-        self.calibrate_on_start_cb.setChecked(
-            bool(self.config.get("calibrate_on_start", False))
-        )
-        self.calibration_status_label = QtWidgets.QLabel(
-            "Referenz: WDR 2 Essen 99,200 MHz"
-        )
-        start_cal_layout = QtWidgets.QHBoxLayout()
-        start_cal_layout.addWidget(self.calibrate_on_start_cb)
-        start_cal_layout.addWidget(self.calibration_status_label)
-        f3.addRow("Auto-Kalibrierung:", start_cal_layout)
-
-        rf_gain_layout = QtWidgets.QHBoxLayout()
-        self.rf_gain_spin = QtWidgets.QDoubleSpinBox()
-        self.rf_gain_spin.setRange(0.0, 60.0)
-        self.rf_gain_spin.setDecimals(1)
-        self.rf_gain_spin.setSingleStep(0.5)
-        self.rf_gain_spin.setSuffix(" dB")
-        self.rf_gain_max_cb = QtWidgets.QCheckBox("max")
-        gain_setting = _normalize_gain_setting(self.config.get("gain", "max"))
-        self.rf_gain_max_cb.setChecked(gain_setting == "max")
-        self.rf_gain_spin.setEnabled(gain_setting != "max")
-        self.rf_gain_spin.setValue(_resolve_gain_value(gain_setting))
-        rf_gain_layout.addWidget(self.rf_gain_spin)
-        rf_gain_layout.addWidget(self.rf_gain_max_cb)
-        f3.addRow("RF-Gain:", rf_gain_layout)
-
-        agc_layout = QtWidgets.QHBoxLayout()
-        agc_layout.addWidget(self.agc_slider)
-        agc_layout.addWidget(self.agc_value)
-        f3.addRow("Audio-AGC-Ziel:", agc_layout)
-
-        self.theme_combo = QtWidgets.QComboBox()
-        self.theme_combo.addItem("Hell", "light")
-        self.theme_combo.addItem("Dunkel", "dark")
-        theme_value = self.config.get("theme", "light")
-        theme_index = 0 if theme_value == "light" else 1
-        self.theme_combo.setCurrentIndex(theme_index)
-        f3.addRow("Design:", self.theme_combo)
-        self.sprachwahl = QtWidgets.QComboBox()
-        self.sprachwahl.addItem("Deutsch", "de")
-        self.sprachwahl.addItem("English", "en")
-        self.sprachwahl.setCurrentIndex(self.sprachwahl.findData(aktuelle_sprache()))
-        self.sprachwahl.currentIndexChanged.connect(self._sprache_wechseln)
-        f3.addRow("Sprache:", self.sprachwahl)
-
-        self.scheduler_enable_cb = QtWidgets.QCheckBox("Scheduler aktiv")
-        self.scheduler_enable_cb.setChecked(self.config.get("scheduler_enabled", False))
-        self.scheduler_interval_spin = QtWidgets.QSpinBox()
-        self.scheduler_interval_spin.setRange(1, 1440)
-        self.scheduler_interval_spin.setValue(self.config.get("scheduler_interval", 15))
-        sch_lay = QtWidgets.QHBoxLayout()
-        sch_lay.addWidget(self.scheduler_enable_cb)
-        sch_lay.addWidget(QtWidgets.QLabel("Intervall (min):"))
-        sch_lay.addWidget(self.scheduler_interval_spin)
-        f3.addRow("Scheduler:", sch_lay)
-
-        self.token_edit = QtWidgets.QLineEdit(self.config.get("telegram_token", ""))
-        self.chat_edit = QtWidgets.QLineEdit(self.config.get("telegram_chat", ""))
-        f3.addRow("Telegram Token:", self.token_edit)
-        f3.addRow("Chat-ID:", self.chat_edit)
-
-        # Tab 4: TETRA-Dekodierung
-        tab4 = QtWidgets.QWidget()
-        v4 = QtWidgets.QVBoxLayout(tab4)
-        ctl4 = QtWidgets.QHBoxLayout()
-        self.tetra_start_btn = QtWidgets.QPushButton(
-            QtWidgets.QApplication.style().standardIcon(QtWidgets.QStyle.SP_MediaPlay),
-            "Dekodierung starten",
-        )
-        self.tetra_start_btn.setEnabled(False)
-        self.tetra_stop_btn = QtWidgets.QPushButton(
-            QtWidgets.QApplication.style().standardIcon(QtWidgets.QStyle.SP_MediaStop),
-            "Stopp",
-        )
-        self.tetra_stop_btn.setEnabled(False)
-        self.tetra_auto_cb = QtWidgets.QCheckBox("Automatisch nach Scan")
-        self.tetra_search_btn = QtWidgets.QPushButton("TETRA-Signale suchen")
-        self.tetra_search_stop_btn = QtWidgets.QPushButton("Suche stoppen")
-        self.tetra_search_stop_btn.setEnabled(False)
-        self.decode_selected_signal_btn = QtWidgets.QPushButton(
-            "Ausgewählte Frequenz dekodieren"
-        )
-        ctl4.addWidget(self.tetra_start_btn)
-        ctl4.addWidget(self.tetra_stop_btn)
-        ctl4.addWidget(self.tetra_auto_cb)
-        ctl4.addWidget(self.tetra_search_btn)
-        ctl4.addWidget(self.tetra_search_stop_btn)
-        ctl4.addWidget(self.decode_selected_signal_btn)
-        ctl4.addStretch()
-        v4.addLayout(ctl4)
-
-        suchoptionen_layout = QtWidgets.QHBoxLayout()
-        self.probe_all_candidates_cb = QtWidgets.QCheckBox("Alle gefundenen Kandidaten prüfen")
-        self.probe_all_candidates_cb.setChecked(
-            bool(self.config.get("tetra_probe_all_candidates", True))
-        )
-        self.max_candidates_spin = QtWidgets.QSpinBox()
-        self.max_candidates_spin.setRange(1, 500)
-        self.max_candidates_spin.setValue(
-            max(1, int(self.config.get("tetra_max_candidates", 10) or 10))
-        )
-        self.max_candidates_spin.setEnabled(not self.probe_all_candidates_cb.isChecked())
-        suchoptionen_layout.addWidget(self.probe_all_candidates_cb)
-        suchoptionen_layout.addWidget(QtWidgets.QLabel("Max. Kandidaten:"))
-        suchoptionen_layout.addWidget(self.max_candidates_spin)
-        suchoptionen_layout.addStretch()
-        v4.addLayout(suchoptionen_layout)
-
-        self.signal_search_table = QtWidgets.QTableWidget(0, 5)
-        self.signal_search_table.setHorizontalHeaderLabels(
-            ["Frequenz", "Pegel", "Status", "Details", "Audio"]
-        )
-        self.signal_search_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
-        self.signal_search_table.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
-        self.signal_search_table.horizontalHeader().setStretchLastSection(False)
-        self.signal_search_table.horizontalHeader().setSectionResizeMode(
-            0, QtWidgets.QHeaderView.ResizeToContents
-        )
-        self.signal_search_table.horizontalHeader().setSectionResizeMode(
-            1, QtWidgets.QHeaderView.ResizeToContents
-        )
-        self.signal_search_table.horizontalHeader().setSectionResizeMode(
-            2, QtWidgets.QHeaderView.ResizeToContents
-        )
-        self.signal_search_table.horizontalHeader().setSectionResizeMode(
-            3, QtWidgets.QHeaderView.Stretch
-        )
-        self.signal_search_table.horizontalHeader().setSectionResizeMode(
-            4, QtWidgets.QHeaderView.ResizeToContents
-        )
-        v4.addWidget(self.signal_search_table)
-        self.filter_edit = QtWidgets.QLineEdit()
-        self.filter_edit.setPlaceholderText("Regex-Filter")
-        v4.addWidget(self.filter_edit)
-        self.tetra_output = QtWidgets.QPlainTextEdit()
-        self.tetra_output.setReadOnly(True)
-        v4.addWidget(self.tetra_output)
-
-        # Tab 5: Zellen
-        tab5 = QtWidgets.QWidget()
-        v5 = QtWidgets.QVBoxLayout(tab5)
-        self.cell_table = QtWidgets.QTableWidget(0, 5)
-        self.cell_table.setHorizontalHeaderLabels(
-            ["Zell-ID", "LAC", "MCC", "MNC", "Frequenz"]
-        )
-        v5.addWidget(self.cell_table)
-        self.export_cells_btn = QtWidgets.QPushButton("CSV-Export")
-        v5.addWidget(self.export_cells_btn)
-
-        # Tab 6: Paketstatistik
-        tab6 = QtWidgets.QWidget()
-        v6 = QtWidgets.QVBoxLayout(tab6)
-        self.stats_canvas = FigureCanvas(Figure(figsize=(4, 3), constrained_layout=True))
-        self.stats_ax = self.stats_canvas.figure.add_subplot(111)
-        v6.addWidget(self.stats_canvas)
-
-        # Tab 7: Daten
-        tab7 = QtWidgets.QWidget()
-        v7 = QtWidgets.QVBoxLayout(tab7)
-        self.decoder_data_table = QtWidgets.QTableWidget(0, 4)
-        self.decoder_data_table.setHorizontalHeaderLabels(
-            ["Zeit", "Frequenz", "Typ", "Inhalt"]
-        )
-        self.decoder_data_table.horizontalHeader().setSectionResizeMode(
-            0, QtWidgets.QHeaderView.ResizeToContents
-        )
-        self.decoder_data_table.horizontalHeader().setSectionResizeMode(
-            1, QtWidgets.QHeaderView.ResizeToContents
-        )
-        self.decoder_data_table.horizontalHeader().setSectionResizeMode(
-            2, QtWidgets.QHeaderView.ResizeToContents
-        )
-        self.decoder_data_table.horizontalHeader().setSectionResizeMode(
-            3, QtWidgets.QHeaderView.Stretch
-        )
-        v7.addWidget(self.decoder_data_table)
-
-        # Tab 8: Sprechgruppen
-        tab8 = QtWidgets.QWidget()
-        v8 = QtWidgets.QVBoxLayout(tab8)
-        self.talkgroup_table = QtWidgets.QTableWidget(0, 5)
-        self.talkgroup_table.setHorizontalHeaderLabels(
-            ["Auswahl", "TG-ID/Adresse", "Frequenz", "Treffer", "Letzte Aktivität"]
-        )
-        self.talkgroup_table.horizontalHeader().setStretchLastSection(True)
-        self.talkgroup_table.horizontalHeader().setSectionResizeMode(
-            0, QtWidgets.QHeaderView.ResizeToContents
-        )
-        self.talkgroup_table.horizontalHeader().setSectionResizeMode(
-            1, QtWidgets.QHeaderView.ResizeToContents
-        )
-        self.talkgroup_table.horizontalHeader().setSectionResizeMode(
-            2, QtWidgets.QHeaderView.ResizeToContents
-        )
-        self.talkgroup_table.horizontalHeader().setSectionResizeMode(
-            3, QtWidgets.QHeaderView.ResizeToContents
-        )
-        auswahl_layout = QtWidgets.QHBoxLayout()
-        self.talkgroup_filter_cb = QtWidgets.QCheckBox("Nur ausgewählte anzeigen")
-        self.talkgroup_filter_cb.setChecked(
-            bool(self.config.get("talkgroup_filter_enabled", False))
-        )
-        self.talkgroup_select_all_btn = QtWidgets.QPushButton("Alle auswählen")
-        self.talkgroup_select_none_btn = QtWidgets.QPushButton("Auswahl löschen")
-        auswahl_layout.addWidget(self.talkgroup_filter_cb)
-        auswahl_layout.addWidget(self.talkgroup_select_all_btn)
-        auswahl_layout.addWidget(self.talkgroup_select_none_btn)
-        auswahl_layout.addStretch()
-        v8.addLayout(auswahl_layout)
-        v8.addWidget(self.talkgroup_table)
-
-        self.tabs.addTab(tab1, "Spektrum && Steuerung")
-        self.tabs.addTab(tab2, "Audio && Aktivit\u00e4t")
-        self.tabs.addTab(tab3, "Einstellungen")
-        self.tabs.addTab(tab4, "TETRA-Dekodierung")
-        self.tabs.addTab(tab5, "Zellen")
-        self.tabs.addTab(tab6, "Statistik")
-        self.tabs.addTab(tab7, "Daten")
-        self.tabs.addTab(tab8, "Sprechgruppen")
+        register(tab_overview, "Übersicht")
+        register(tab_channels, "Kanäle")
+        register(tab_talkgroups, "Sprechgruppen")
+        register(tab_audio_data, "Audio && Daten")
+        register(tab_network, "Netz")
+        register(tab_spectrum, "Spektrum")
+        register(tab_settings, "Einstellungen")
+        register(tab_log, "Log")
 
     def refresh_devices(self):
         """Füllt die Geräteauswahl mit erkannten SDR-Geräten."""
@@ -5119,10 +6338,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if feld is None:
             return
         leiste = feld.verticalScrollBar()
-        folgen = leiste.value() >= leiste.maximum() - 3
         feld.appendPlainText(anzeigetext(text) if übersetzbar else str(text))
-        if folgen:
-            leiste.setValue(leiste.maximum())
+        leiste.setValue(leiste.maximum())
 
     def _ausgewaehlte_tetra_bereiche(self):
         daten = self.freq_range_box.currentData()
@@ -5239,7 +6456,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     bestaetigt += 1
         _anzeigetext_setzen(self.dashboard_tetra_value, f"{bestaetigt} bestätigt")
         if hasattr(self, "current_frequency") and self.current_frequency is not None:
-            _anzeigetext_setzen(self.dashboard_tetra_detail, f"{self.current_frequency/1e6:.4f} MHz")
+            _anzeigetext_setzen(self.dashboard_tetra_detail, _zahl(self.current_frequency / 1e6, 4) + " MHz")
         else:
             _anzeigetext_setzen(self.dashboard_tetra_detail, "keine aktive Frequenz")
 
@@ -5249,7 +6466,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
         talkgroups = getattr(self, "talkgroups", {})
         selected_talkgroups = getattr(self, "selected_talkgroups", set())
-        _anzeigetext_setzen(self.dashboard_talkgroup_value, str(len(talkgroups)))
+        gruppenzahl = sum(bool(info.get("gruppe")) for info in talkgroups.values())
+        _anzeigetext_setzen(self.dashboard_talkgroup_value, str(gruppenzahl))
         if selected_talkgroups:
             _anzeigetext_setzen(self.dashboard_talkgroup_detail, f"{len(selected_talkgroups)} ausgewählt")
         else:
@@ -5297,6 +6515,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 item.setData(QtCore.Qt.UserRole, float(info.get("power", 0.0)))
             if farbe is not None:
                 item.setBackground(farbe)
+                item.setForeground(QtGui.QColor("#172937"))
             self.overview_channel_table.setItem(row, spalte, item)
         self._sortiere_frequenztabelle(self.overview_channel_table, self._overview_signal_rows)
         row = self._overview_signal_rows.get(key, row)
@@ -5310,6 +6529,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.stop_monitoring()
 
     def start_monitoring(self):
+        self._phasen_abbrechen()
         if self.monitoring_active:
             return
         self.monitoring_active = True
@@ -5411,6 +6631,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.calibration_worker and self.calibration_worker.isRunning():
             self.log.appendPlainText(anzeigetext("Kalibrierung läuft bereits."))
             return
+        self._phasen_abbrechen()
         self.scanner.stop()
         self.player.stop()
         self.stop_decoding()
@@ -5446,16 +6667,10 @@ class MainWindow(QtWidgets.QMainWindow):
         if not worker or not worker.isRunning():
             return
         worker.stop()
-        if wait:
-            if not worker.wait(12000):
-                text = "Kalibrierung reagierte nicht rechtzeitig und wird hart beendet."
-                logger.warning(text)
-                try:
-                    self.log.appendPlainText(anzeigetext(text))
-                except RuntimeError:
-                    pass
-                worker.terminate()
-                worker.wait(3000)
+        if wait and not worker.wait(1200):
+            self.log.appendPlainText(anzeigetext("Warte auf laufende Aufgaben …"))
+            return False
+        return True
 
     @QtCore.pyqtSlot(str)
     def _calibration_error(self, text: str):
@@ -5518,6 +6733,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     @QtCore.pyqtSlot()
     def _calibration_finished(self):
+        if self.sender() is not None and self.sender() is not self.calibration_worker:
+            return
         if self._closing:
             self.calibration_worker = None
             return
@@ -5536,12 +6753,12 @@ class MainWindow(QtWidgets.QMainWindow):
         if freqs is None or powers is None or len(freqs) == 0 or len(powers) == 0:
             return
 
-        bin_hz = freqs[1] - freqs[0] if len(freqs) > 1 else 1.0
-        if bin_hz <= 0:
+        if self.sender() is self.scanner and not self.scanner._running.is_set():
             return
-
-        bin_indices = np.rint(freqs / bin_hz).astype(int)
-        for idx, freq, power in zip(bin_indices, freqs, powers):
+        self.canvas.update_spectrum(freqs, powers)
+        # Lücken im Raster ändern die Identität eines Messpunkts nicht.
+        for freq, power in zip(freqs, powers):
+            idx = round(float(freq))
             current = self.scan_results.get(idx)
             if current is None or power > current["power"]:
                 self.scan_results[idx] = {"freq": freq, "power": power}
@@ -5554,24 +6771,39 @@ class MainWindow(QtWidgets.QMainWindow):
             )[:200]
             self.scan_results = dict(top_items)
 
-        top_peaks_nach_pegel = sorted(
-            self.scan_results.values(),
-            key=lambda item: item["power"],
-            reverse=True,
-        )[:20]
-        top_peaks = sorted(top_peaks_nach_pegel, key=lambda item: item["freq"])
+        self._frequenzliste_anzeigen()
 
+    def _frequenzliste_anzeigen(self):
+        frequenzen, pegel = self.canvas.line.get_data()
+        self.save_png_btn.setEnabled(bool(len(frequenzen)))
+        vorher = self.freq_list.currentItem()
+        auswahl = vorher.data(QtCore.Qt.UserRole) if vorher is not None else None
+        position = self.freq_list.verticalScrollBar().value()
         self.freq_list.clear()
-        for entry in top_peaks:
-            freq_mhz = entry["freq"] / 1e6
-            text = f"{freq_mhz:.3f} MHz - {entry['power']:.1f} dB"
-            item = QtWidgets.QListWidgetItem(text)
-            item.setData(QtCore.Qt.UserRole, entry["freq"])
+        for index in np.argsort(-np.asarray(pegel), kind="stable")[:20]:
+            freq = float(frequenzen[index])
+            item = QtWidgets.QListWidgetItem(_messwert(freq, pegel[index]))
+            item.setData(QtCore.Qt.UserRole, freq)
             self.freq_list.addItem(item)
+            if freq == auswahl:
+                self.freq_list.setCurrentItem(item)
+        self.freq_list.verticalScrollBar().setValue(position)
+
+    def _frequenz_anzeigen(self, freq):
+        self.freq_label.setText(anzeigetext("Frequenz") + f"  {_zahl(freq / 1e6, 4)} MHz")
+
+    @QtCore.pyqtSlot(str)
+    def _scanfehler(self, text):
+        self._phasen_abbrechen()
+        self.log.appendPlainText(anzeigetext(text))
+        self.statusBar().showMessage(anzeigetext(text), 10000)
+        self._refresh_dashboard_status()
 
     @QtCore.pyqtSlot(float)
     def update_frequency(self, freq):
         """Neue Frequenzauswahl verarbeiten."""
+        if self.sender() is self.scanner and not self.scanner._running.is_set():
+            return
         if self.manual_lock:
             self.log.appendPlainText(
                 anzeigetext(f"Automatische Frequenz ignoriert (Manuell aktiv): {freq/1e6:.3f} MHz")
@@ -5591,7 +6823,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _set_frequency_and_process(self, freq, source="manual"):
         """Gemeinsamer Einstieg zum Setzen der Frequenz und Starten des Players."""
-        _anzeigetext_setzen(self.freq_label, f"Frequenz: {freq/1e6:.3f} MHz")
+        self._frequenz_anzeigen(freq)
         if source == "manual":
             self.log.appendPlainText(anzeigetext(f"Manuell ausgew\u00e4hlt: {freq/1e6:.3f} MHz"))
         else:
@@ -5601,9 +6833,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.current_tune_frequency = freq
         self.current_xlate_hz = 0.0
         self.current_iq_mode = "normal"
-        self.player.start(freq)
+        # Beim Spektrum belegt rtl_power den Stick exklusiv.
+        if source == "manual":
+            self._phasen_abbrechen()
+            self.scanner.stop()
+            if not self.tetra_auto_cb.isChecked():
+                self.player.start(freq)
         self.tetra_start_btn.setEnabled(True)
-        if self.tetra_auto_cb.isChecked():
+        if self.tetra_auto_cb.isChecked() and not self.phasenwechsel.isActive():
             self.start_decoding()
         self._refresh_dashboard_status()
 
@@ -5630,9 +6867,12 @@ class MainWindow(QtWidgets.QMainWindow):
         """Startet die TETRA-Dekodierkette."""
         if self.current_frequency is None:
             return
+        self._phasen_abbrechen()
         name, device_id = self._current_device_info()
-        self.stop_calibration(wait=True)
-        self.stop_tetra_signal_search(wait=True)
+        if self.stop_calibration(wait=True) is False:
+            return False
+        if self.stop_tetra_signal_search(wait=True) is False:
+            return False
         self._update_ppm(self.ppm_spin.value())
         self.decoder.device_id = device_id
         self.decoder.gain = _normalize_gain_setting(self.config.get("gain", "max"))
@@ -5644,6 +6884,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tetra_start_btn.setEnabled(False)
         self.tetra_stop_btn.setEnabled(True)
         self.tetra_output.clear()
+        self.sds_fenster.leeren()
         self._encrypted_notice_shown = False
         rec = self.record_audio_cb.isChecked()
         audio_mode = self._audio_mode()
@@ -5690,11 +6931,13 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def start_tetra_signal_search(self):
         """Sucht echte TETRA-Signale und prüft Kandidaten mit dem Dekoder."""
+        self._phasen_abbrechen()
         if self.tetra_signal_search and self.tetra_signal_search.isRunning():
             return
 
         name, device_id = self._current_device_info()
-        self.stop_calibration(wait=True)
+        if self.stop_calibration(wait=True) is False:
+            return False
         self.stop_decoding()
         self.scanner.stop()
         self.player.stop()
@@ -5745,17 +6988,11 @@ class MainWindow(QtWidgets.QMainWindow):
         if not worker or not worker.isRunning():
             return
         worker.stop()
-        if wait:
-            if not worker.wait(12000):
-                text = "TETRA-Signalsuche reagierte nicht rechtzeitig und wird hart beendet."
-                logger.warning(text)
-                try:
-                    self._append_plain_text(self.log, text)
-                except RuntimeError:
-                    pass
-                worker.terminate()
-                worker.wait(3000)
+        if wait and not worker.wait(1200):
+            self.log.appendPlainText(anzeigetext("Warte auf laufende Aufgaben …"))
+            return False
         self._set_signal_search_buttons(False)
+        return True
 
     def _set_signal_search_buttons(self, running: bool):
         self.tetra_search_btn.setEnabled(not running)
@@ -5812,6 +7049,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 item.setBackground(QtGui.QColor("#fff4bf"))
             elif status in ("Fehler", "kein TETRA"):
                 item.setBackground(QtGui.QColor("#f5d0d0"))
+            if item.background().style() != QtCore.Qt.NoBrush:
+                item.setForeground(QtGui.QColor("#172937"))
             self.signal_search_table.setItem(row, column, item)
         self._sortiere_frequenztabelle(self.signal_search_table, self._signal_search_rows)
         row = self._signal_search_rows.get(key, row)
@@ -5835,7 +7074,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     self.parse_packet_type(line)
                     self.parse_talkgroups(line)
             if status == "bestätigt":
-                _anzeigetext_setzen(self.freq_label, f"Frequenz: {freq/1e6:.3f} MHz")
+                self._frequenz_anzeigen(freq)
                 self.current_tune_frequency = float(info.get("probe_frequency_hz") or freq)
                 self.current_xlate_hz = float(info.get("xlate_hz") or 0.0)
                 self.current_iq_mode = str(info.get("iq_mode") or "normal")
@@ -5852,6 +7091,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     @QtCore.pyqtSlot()
     def _tetra_signal_search_finished(self):
+        if self.sender() is not None and self.sender() is not self.tetra_signal_search:
+            return
         self._set_signal_search_buttons(False)
         self._append_plain_text(self.log, "TETRA-Signalsuche beendet.")
         self._append_plain_text(self.tetra_output, "TETRA-Signalsuche beendet.")
@@ -5926,9 +7167,10 @@ class MainWindow(QtWidgets.QMainWindow):
         freq = selected["frequency"]
         status = selected["status"]
         self.stop_monitoring()
-        self.stop_tetra_signal_search(wait=True)
+        if self.stop_tetra_signal_search(wait=True) is False:
+            return False
         self._set_manual_lock(True)
-        _anzeigetext_setzen(self.freq_label, f"Frequenz: {freq/1e6:.3f} MHz")
+        self._frequenz_anzeigen(freq)
         self.freq_history.appendleft(freq / 1e6)
         self.current_frequency = freq
         self.current_tune_frequency = selected["probe_frequency"]
@@ -5988,6 +7230,8 @@ class MainWindow(QtWidgets.QMainWindow):
                     return
             except re.error:
                 pass
+        if "RESOURCE" in line and "CRC=0" not in line and "Encr=0" in line:
+            self.sds_fenster.aufnehmen(datetime.now().strftime("%H:%M:%S  ·  "), meldungstext(line))
         vollstaendig = bool(self.config.get("log_decoder_lines", False))
         sichtbar = vollstaendig or _decoder_line_for_ui(line)
         if sichtbar:
@@ -6015,8 +7259,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self._refresh_dashboard_status()
 
     def start(self):
-        self.stop_calibration(wait=True)
-        self.stop_tetra_signal_search(wait=True)
+        self._phasen_abbrechen()
+        if self.stop_calibration(wait=True) is False:
+            return False
+        if self.stop_tetra_signal_search(wait=True) is False:
+            return False
         name, device_id = self._current_device_info()
         self.scanner.device = name
         self.player.device = name
@@ -6040,10 +7287,24 @@ class MainWindow(QtWidgets.QMainWindow):
             anzeigetext(f"Scan gestartet mit Gerät {device_text} ({name}) "
             f"({self._bereichs_text()}, {f_start/1e6:.0f}-{f_end/1e6:.0f} MHz)")
         )
+        self.scanner.stop()
+        self.player.stop()
+        self.stop_decoding()
+        self.canvas.update_spectrum([], [])
+        self.scan_results.clear()
+        self._frequenzliste_anzeigen()
+        if not self.manual_lock:
+            self.current_frequency = None
+            self.tetra_start_btn.setEnabled(False)
+            _anzeigetext_setzen(self.freq_label, "Frequenz: k. A.")
         self.scanner.start(f_start, f_end)
         self._refresh_dashboard_status()
 
-    def stop(self, wait=False):
+    def stop(self, wait=False, *, zeitplan_behalten=False):
+        self.startkalibrierung.stop()
+        self._phasen_abbrechen()
+        if not zeitplan_behalten and not self._closing:
+            self.scheduler_enable_cb.setChecked(False)
         self.log.appendPlainText(anzeigetext("Stoppe"))
         self.stop_monitoring()
         self.stop_calibration(wait=wait)
@@ -6054,15 +7315,38 @@ class MainWindow(QtWidgets.QMainWindow):
         self._refresh_dashboard_status()
 
     def closeEvent(self, event):
-        self._closing = True
-        self.stop(wait=True)
+        if hasattr(self, "schnell"):
+            self.schnell.stoppen()
+            if any(w and w.isRunning() for w in (self.schnell.suche, self.schnell.prüfung)):
+                event.ignore()
+                self.setEnabled(False)
+                QtCore.QTimer.singleShot(250, self.close)
+                return
+        if not self._closing:
+            self._closing = True
+            self.scheduler_timer.stop()
+            self.stop()
+        if any(arbeiter and arbeiter.isRunning() for arbeiter in (
+            self.setup_worker, self.calibration_worker, self.tetra_signal_search
+        )):
+            event.ignore()
+            self.setEnabled(False)
+            self.statusBar().showMessage(anzeigetext("Warte auf laufende Aufgaben …"))
+            QtCore.QTimer.singleShot(250, self.close)
+            return
         self._store_current_settings()
         self._persist_talkgroups_to_config()
         self._persist_selected_talkgroups_to_config()
-        save_config(self.config)
+        self._profil_speichern()
         super().closeEvent(event)
 
     # ----- Hilfsmethoden -----
+    def _profil_speichern(self):
+        if not save_config(self.config):
+            QtWidgets.QMessageBox.warning(self, "TETRA Decode", anzeigetext(
+                "Speichern fehlgeschlagen. Bitte Profil, Schreibrechte und Schlüsselbund prüfen."
+            ))
+
     def _store_current_settings(self):
         self.config["ppm"] = int(self.ppm_spin.value())
         self.config["audio_agc_level"] = int(self.agc_slider.value())
@@ -6090,6 +7374,23 @@ class MainWindow(QtWidgets.QMainWindow):
             color: #17202a;
             font-size: 10.5pt;
         }
+        QLabel { background: transparent; }
+        QCheckBox { spacing: 7px; }
+        QCheckBox::indicator, QTableView::indicator {
+            width: 14px; height: 14px; border-radius: 3px;
+            border: 1px solid #71869b; background: white;
+        }
+        QCheckBox::indicator:checked, QTableView::indicator:checked {
+            background: #1265ae; border: 1px solid #084d8d;
+        }
+        QCheckBox::indicator:disabled { border-color: #b7c2cf; }
+        QCheckBox::indicator:disabled:checked { background: #8299ae; }
+        QListWidget {
+            color: #172937; background: white; alternate-background-color: #eff5fa;
+            border: 1px solid #d5dfe9; border-radius: 5px;
+        }
+        QListWidget::item { padding: 4px 9px; }
+        QListWidget::item:selected { background: #145c9d; color: white; }
         QTabWidget::pane {
             border: 1px solid #ccd5df;
             background: #ffffff;
@@ -6099,17 +7400,17 @@ class MainWindow(QtWidgets.QMainWindow):
             background: #e8edf2;
             color: #243447;
             border: 1px solid #ccd5df;
-            padding: 8px 14px;
+            padding: 8px 10px;
             margin-right: 2px;
-            min-width: 92px;
+            min-width: 56px;
         }
         QTabBar::tab:selected {
             background: #ffffff;
-            border-bottom-color: #ffffff;
+            border-bottom: 3px solid #0b5cad;
             color: #0b5cad;
         }
         QLabel#appTitle {
-            font-size: 22pt;
+            font-size: 18pt;
             font-weight: 700;
             color: #0f2437;
         }
@@ -6128,7 +7429,7 @@ class MainWindow(QtWidgets.QMainWindow):
         }
         QLabel#statusValue {
             color: #102030;
-            font-size: 16pt;
+            font-size: 14pt;
             font-weight: 700;
         }
         QLabel#statusDetail {
@@ -6139,11 +7440,14 @@ class MainWindow(QtWidgets.QMainWindow):
             background: #ffffff;
             border: 1px solid #b7c2cf;
             border-radius: 6px;
-            padding: 7px 11px;
+            padding: 6px 8px;
         }
         QPushButton:hover {
             border-color: #3c7dc4;
             background: #f2f7fd;
+        }
+        QPushButton:focus, QLineEdit:focus, QComboBox:focus {
+            border: 2px solid #1265ae;
         }
         QPushButton:pressed {
             background: #dceafa;
@@ -6195,10 +7499,32 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def apply_theme(self, theme: str):
         if theme == "dark" and qdarkstyle:
-            self.setStyleSheet(qdarkstyle.load_stylesheet_pyqt5())
+            self.setStyleSheet(qdarkstyle.load_stylesheet_pyqt5() + """
+                QListWidget::item { padding: 4px 9px; }
+                QLabel#appTitle { font-size: 18pt; font-weight: 700; }
+                QLabel#statusValue { font-size: 14pt; font-weight: 700; }
+                QLabel#appSubtitle, QLabel#statusDetail, QLabel#statusTitle,
+                QLabel#footerLabel { color: #b7c9dc; }
+                QFrame#statusCard {
+                    background: #233446; border: 1px solid #405469; border-radius: 8px;
+                }
+                QFrame#statusCard QLabel { background: transparent; }
+                QPushButton { padding: 6px 8px; border-radius: 5px; }
+                QPushButton[klasse="primaer"] {
+                    background: #1468ac; color: white; font-weight: 700;
+                }
+                QPushButton[klasse="primaer"]:checked { background: #ac372e; }
+                QTabBar::tab { padding: 8px 10px; }
+                QTabBar::tab:selected { border-bottom: 3px solid #62b9ff; }
+            """)
         else:
             self.setStyleSheet(self._modern_light_stylesheet())
         self.config["theme"] = theme
+        self.canvas.design(theme == "dark")
+        _diagrammfarben(self.stats_ax, theme == "dark")
+        self.stats_canvas.draw_idle()
+        for index in range(self.tabs.count()):
+            self.tabs.widget(index).anordnen()
 
     def _on_theme_change(self, index: int):
         theme_value = self.theme_combo.itemData(index) or "light"
@@ -6211,15 +7537,28 @@ class MainWindow(QtWidgets.QMainWindow):
         self.canvas.fig.savefig(os.path.join(path, fname))
         self.log.appendPlainText(anzeigetext(f"Spektrum gespeichert: {fname}"))
 
+    def _phasen_abbrechen(self):
+        self.phasenwechsel.stop()
+        self.zyklusende.stop()
+
     def run_scheduled_cycle(self):
-        self.start()
-        QtCore.QTimer.singleShot(5000, self._run_decode_phase)
+        if self._closing or not self.scheduler_timer.isActive() or self.monitoring_active:
+            return
+        if self.phasenwechsel.isActive() or self.zyklusende.isActive():
+            return
+        if self.start() is not False:
+            self.phasenwechsel.start(5000)
 
     def _run_decode_phase(self):
+        if self._closing or not self.scheduler_timer.isActive():
+            return
         self.scanner.stop()
         if self.current_frequency:
             self.start_decoding()
-        QtCore.QTimer.singleShot(60000, self.stop)
+        self.zyklusende.start(min(60000, self.scheduler_timer.interval() - 5500))
+
+    def _zyklus_beenden(self):
+        self.stop(zeitplan_behalten=True)
 
     def send_telegram(self, text: str):
         token = self.token_edit.text().strip()
@@ -6227,11 +7566,18 @@ class MainWindow(QtWidgets.QMainWindow):
         if not token or not chat or not requests:
             return
         threading.Thread(
-            target=requests.post,
+            target=self._telegram_senden,
             args=(f"https://api.telegram.org/bot{token}/sendMessage",),
             kwargs={"data": {"chat_id": chat, "text": text}},
             daemon=True,
         ).start()
+
+    @staticmethod
+    def _telegram_senden(url, data):
+        try:
+            requests.post(url, data=data, timeout=(3, 8), allow_redirects=False).raise_for_status()
+        except requests.RequestException:
+            logger.warning("Telegram-Versand fehlgeschlagen.")
 
     def _append_decoder_data(self, line: str):
         if not hasattr(self, "decoder_data_table"):
@@ -6241,8 +7587,6 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.current_frequency is not None:
             freq_text = f"{self.current_frequency/1e6:.4f} MHz"
         typ = _decoder_line_type(line)
-        leiste = self.decoder_data_table.verticalScrollBar()
-        folgen = leiste.value() >= leiste.maximum() - 2
         self.decoder_data.append({
             "zeit": zeit,
             "freq": freq_text,
@@ -6258,11 +7602,12 @@ class MainWindow(QtWidgets.QMainWindow):
                 item.setBackground(QtGui.QColor("#c8f7c5"))
             elif typ in ("Verschlüsselung", "Status"):
                 item.setBackground(QtGui.QColor("#fff4bf"))
+            if item.background().style() != QtCore.Qt.NoBrush:
+                item.setForeground(QtGui.QColor("#172937"))
             self.decoder_data_table.setItem(row, column, item)
         if self.decoder_data_table.rowCount() > self.decoder_data.maxlen:
             self.decoder_data_table.removeRow(0)
-        if folgen:
-            self.decoder_data_table.scrollToBottom()
+        self.decoder_data_table.scrollToBottom()
 
     def parse_network_info(self, line: str):
         info = _extract_sysinfo(line)
@@ -6304,7 +7649,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.stats_ax.bar(types, vals)
         self.stats_ax.set_xlabel(anzeigetext("Pakettyp"))
         self.stats_ax.set_ylabel(anzeigetext("Anzahl"))
-        self.stats_canvas.draw()
+        _diagrammfarben(self.stats_ax, self.config.get("theme") == "dark")
+        self.stats_canvas.draw_idle()
 
     def export_cells_csv(self):
         path, _ = QtWidgets.QFileDialog.getSaveFileName(
@@ -6332,6 +7678,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.scheduler_timer.start(interval * 60 * 1000)
         else:
             self.scheduler_timer.stop()
+            if self.phasenwechsel.isActive() or self.zyklusende.isActive():
+                self._zyklus_beenden()
 
     def parse_cell_info(self, line: str):
         m = re.search(r"Cell\s*ID[:=]\s*(\w+).*LAC[:=]\s*(\w+).*MCC[:=]\s*(\d+).*MNC[:=]\s*(\d+)", line, re.I)
@@ -6362,8 +7710,10 @@ class MainWindow(QtWidgets.QMainWindow):
         if not ids:
             return
         now = datetime.now()
+        gruppen = set(extract_talkgroup_ids(line, nur_gruppen=True))
         for tg_id in ids:
             info = self.talkgroups.get(tg_id, {"count": 0, "last_seen": now})
+            info["gruppe"] = bool(info.get("gruppe") or tg_id in gruppen)
             info["count"] = info.get("count", 0) + 1
             info["last_seen"] = now
             if self.current_frequency is not None:
@@ -6404,6 +7754,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.talkgroup_table.setItem(row, 2, QtWidgets.QTableWidgetItem(freq_text))
             self.talkgroup_table.setItem(row, 3, QtWidgets.QTableWidgetItem(str(count)))
             self.talkgroup_table.setItem(row, 4, QtWidgets.QTableWidgetItem(last_text))
+            art = "Sprechgruppe" if info.get("gruppe") else "Adresse" if "gruppe" in info else "Unbekannt"
+            self.talkgroup_table.setItem(row, 5, self._tabellen_item(art, übersetzbar=True))
         self.talkgroup_table.blockSignals(False)
 
     def _handle_talkgroup_selection_change(self, item: QtWidgets.QTableWidgetItem):
@@ -6467,6 +7819,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.talkgroups[str(tg_id)] = {
                 "count": int(info.get("count", 0)),
                 "last_seen": parsed_last,
+                **({"gruppe": info["gruppe"]} if isinstance(info.get("gruppe"), bool) else {}),
                 "freq": str(info.get("freq", "")),
             }
 
@@ -6484,6 +7837,7 @@ class MainWindow(QtWidgets.QMainWindow):
             gespeicherte[str(tg_id)] = {
                 "count": int(info.get("count", 0)),
                 "last_seen": last_seen.isoformat() if last_seen else "",
+                **({"gruppe": info["gruppe"]} if "gruppe" in info else {}),
                 "freq": str(info.get("freq", "")),
             }
         self.config["talkgroups"] = gespeicherte
@@ -6517,6 +7871,8 @@ if __name__ == "__main__":
         sprachparser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
         sprachparser.add_argument("--language", "--sprache", choices=("de", "en"))
         _, qt_argumente = sprachparser.parse_known_args()
+        QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_EnableHighDpiScaling)
+        QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_UseHighDpiPixmaps)
         app = QtWidgets.QApplication([sys.argv[0]] + qt_argumente)
     except Exception as exc:
         _starte_cli_modus(
@@ -6528,6 +7884,7 @@ if __name__ == "__main__":
         raise SystemExit(0)
     app.setStyle("Fusion")
     w = MainWindow()
+    w.schnellstart_einrichten()
     w.show()
     sys.exit(app.exec_())
 
