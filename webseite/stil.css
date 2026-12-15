@@ -1,0 +1,48 @@
+*{box-sizing:border-box}
+body{margin:auto;width:min(1140px,90%);background:#f7faf9;color:#122c40;font:17px/1.6 "Segoe UI",system-ui,sans-serif}
+header,nav,footer,.marke,.laden,figcaption,.wert,.skala{display:flex;align-items:center;justify-content:space-between;gap:1.4rem}
+header{padding:1.5rem 0}
+a{color:#006962;text-underline-offset:.25em;font-weight:600}
+nav a,.marke{text-decoration:none;color:inherit}
+a:hover,summary:hover{text-decoration:underline}
+.marke{gap:.65rem;letter-spacing:.07em;font-weight:800}
+section,footer{border-top:1px solid #cddcd9;padding:4rem 0}
+.start{display:grid;grid-template-columns:1.05fr 1fr;gap:6%;align-items:center;padding:clamp(3rem,7vw,7rem) 0}
+.start>*{min-width:0}
+small,figcaption,.skala,.wert{font:600 .83rem/1.5 Consolas,monospace;letter-spacing:.07em}
+small{color:#006962;text-transform:uppercase}
+h1,h2,h3{letter-spacing:-.045em;line-height:1.12;margin:.85rem 0}
+h1{font-size:clamp(2rem,5.5vw,4.7rem)}
+h2{font-size:clamp(2rem,4vw,3rem);margin-bottom:2rem}
+h3{font-size:1.4rem;letter-spacing:-.025em;margin-top:0}
+.intro{font-size:1.2rem;max-width:45ch;color:#425968}
+.laden{display:inline-flex;gap:.7rem;border-radius:.65rem;background:#006962;color:white;text-decoration:none;padding:.95rem 1.4rem;margin-top:1rem}
+.laden:hover{background:#004e49;text-decoration:none}
+.info,footer{font-size:.92rem;color:#486172}
+.info{margin:.85rem 0 .25rem}
+figure{margin:0;background:#0d2435;border-radius:22px;color:#b1ccdb;padding:6%;box-shadow:0 24px 48px -24px #153c5177}
+figcaption span,.wert strong{color:#66efcf}
+figure svg{width:100%;margin:7% 0 3%}
+.skala{gap:0}
+.pegel{height:12px;margin:.45rem 0 1rem;background:repeating-linear-gradient(90deg,transparent 0 6px,#0d2435 6px 9px),linear-gradient(90deg,#66efcf 51%,#ffac68 51% 59%,#375266 59%)}
+ol{list-style:none;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:2.5rem 5%;counter-reset:schritt;margin:0}
+li{counter-increment:schritt;color:#405666;padding-left:3.3rem;position:relative}
+li:before{content:counter(schritt,decimal-leading-zero);position:absolute;left:0;top:0;color:#006962;font:bold 1.2rem monospace;border-bottom:3px solid #40bea8;padding-bottom:.35rem}
+li h3{color:#122c40}
+details{border-top:1px solid #cddcd9;padding:1.1rem 0}
+summary{cursor:pointer;font-weight:650;font-size:1.14rem}
+details p{max-width:78ch}
+pre,code{overflow-wrap:anywhere;white-space:pre-wrap;background:#e6efee;border-radius:.45rem}
+pre{padding:1rem;font-size:.95rem}
+footer{flex-wrap:wrap;padding:2rem 0}
+footer span{margin-right:auto}
+@media(max-width:800px){
+.start,ol{grid-template-columns:1fr;gap:2.5rem}
+h1{font-size:clamp(2rem,10vw,4rem)}
+section{padding:2.6rem 0}
+header,nav,footer{gap:.8rem;font-size:.88rem;flex-wrap:wrap}
+.laden{padding:.9rem;font-size:1rem}
+small{letter-spacing:.02em}
+li{padding-left:2.4rem}
+}
+/* © 2026 Erik Schauer, do1ffe@darc.de */
