@@ -4,6 +4,22 @@ Diese deutsch-englische Fassung ist eine **Alpha-Version**.
 
 Das Windows-Komplettpaket wird mit Inno Setup gebaut. Das deutsch-englische Alpha-Paket wird als `dist-installer/TETRA-Decode-Windows-Alpha-DE-EN-Setup.exe` bereitgestellt.
 
+## Optionale WSL-Einrichtung
+
+Das interaktive Setup prüft im Benutzerkonto, ob die Standarddistribution
+mit Bash und wslpath startet. Fehlt eine Distribution, bietet es WSL mit
+Debian an. Bei einer registrierten Distribution mit fehlgeschlagenem Start
+kann es WSL ohne zusätzliche Distribution einrichten. Beide Aktionen
+erfordern ein ausdrückliches Ja. Bei Zeitüberschreitung oder unklarer
+Prüfung bleibt die Konfiguration unverändert. Im stillen Modus entfällt
+dieser Schritt.
+
+Für den Download ist Internet nötig. Windows bei Bedarf neu starten und
+Debian einmal aus dem Startmenü öffnen, um das Linux-Konto einzurichten.
+Mit `wsl -l -v` und `wsl --status` lässt sich die Einrichtung prüfen.
+Der Installer erzwingt keinen Neustart und wechselt die Standarddistribution
+nicht selbst.
+
 ## Sprache
 
 Der Inno-Setup-Installer bietet beim Start **Deutsch** und **English** an.
@@ -13,7 +29,7 @@ Installers werden in der gewählten Sprache angezeigt. Die englische
 
 Die Anwendung hat eine eigene Sprachwahl neben **Erweitert**
 beziehungsweise **Advanced**. Sie speichert die Auswahl.
-ohne gespeicherte Auswahl entscheidet die Systemsprache (Deutsch bei
+Ohne gespeicherte Auswahl entscheidet die Systemsprache (Deutsch bei
 deutscher Systemsprache, sonst Englisch). Für einen englischen Start ist
 auch `tetra-decode.exe --language en` möglich. Die Installer-Sprachauswahl
 überschreibt die Anwendungseinstellung nicht. Externe Programme und die

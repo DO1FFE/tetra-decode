@@ -60,6 +60,20 @@ Name: "german"; MessagesFile: "compiler:Languages\German.isl"
 BeveledLabel=© {#CopyrightJahre} Erik Schauer, do1ffe@darc.de
 
 [CustomMessages]
+german.WslReparatur=Eine Linux-Distribution ist registriert, aber der Starttest ist fehlgeschlagen. Falls WSL deaktiviert ist, kann Windows es jetzt ohne weitere Distribution einrichten. Dies benötigt eventuell Internet und einen Neustart. WSL-Einrichtung versuchen?
+english.WslReparatur=A Linux distribution is registered but the startup check failed. If WSL is disabled, Windows can set it up without adding another distribution. Internet access and a restart may be required. Try setting up WSL?
+german.WslHinweis=Starte Windows bei Bedarf neu und prüfe die vorhandene Standarddistribution mit „wsl“. Falls der Start weiterhin scheitert, prüfe „wsl --status“ und die Linux-Einrichtung.
+english.WslHinweis=Restart Windows if needed and check your existing default distribution with “wsl”. If startup still fails, check “wsl --status” and your Linux setup.
+german.WslPruefung=Linux-Umgebung für die Audioausgabe wird geprüft …
+english.WslPruefung=Checking the Linux environment for audio playback …
+german.WslFrage=Für die Audioausgabe fehlt eine eingerichtete Linux-Distribution. Jetzt Debian herunterladen und bei Bedarf das Windows-Subsystem für Linux (WSL) aktivieren?%n%nDafür sind Internetzugang und eventuell Administratorrechte sowie ein Neustart erforderlich. Bei „Nein“ wird TETRA Decode ohne WSL-Einrichtung installiert.
+english.WslFrage=Audio playback needs a configured Linux distribution. Download Debian and enable Windows Subsystem for Linux (WSL) if needed?%n%nThis requires internet access and may require administrator privileges and a restart. Choose No to finish installing TETRA Decode without setting up WSL.
+german.WslFertig=Die Einrichtung wurde angestoßen. Starte Windows bei Bedarf neu. Öffne anschließend Debian im Startmenü und richte dein Linux-Benutzerkonto ein. Starte danach TETRA Decode erneut.
+english.WslFertig=Setup has been initiated. Restart Windows if required. Then open Debian from the Start menu and create your Linux user account. Restart TETRA Decode afterwards.
+german.WslFehler=WSL konnte nicht automatisch eingerichtet werden. Prüfe Windows Update und führe in einer PowerShell mit Administratorrechten „wsl --install -d Debian“ aus. Die Programminstallation wird fortgesetzt.
+english.WslFehler=Automatic WSL setup failed. Check Windows Update and run “wsl --install -d Debian” in an administrator PowerShell. Application setup will continue.
+german.WslPrueffehler=Die Linux-Umgebung konnte nicht bestätigt werden. Prüfe mit „wsl -l -v“ die Standarddistribution und starte sie einmal mit „wsl“. Für Audio werden Bash und wslpath benötigt. Es wurde keine zusätzliche Distribution installiert.
+english.WslPrueffehler=Could not verify the Linux environment. Check the default distribution with “wsl -l -v” and launch it once with “wsl”. Audio requires Bash and wslpath. No additional distribution was installed.
 english.Desktopsymbol=Create a desktop shortcut
 german.Desktopsymbol=Desktop-Verknüpfung erstellen
 english.WeitereSymbole=Additional shortcuts:
@@ -108,6 +122,49 @@ Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Control\Session Manager\Environmen
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 
 [Code]
+procedure WslEinrichten();
+var
+  Ergebnis: Integer;
+  Parameter: String;
+begin
+  if WizardSilent then Exit;
+  WizardForm.StatusLabel.Caption := CustomMessage('WslPruefung');
+  Parameter := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
+    ExpandConstant('{app}\scripts\wsl_pruefen.ps1') + '"';
+  if not ExecAsOriginalUser(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    Parameter, ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Ergebnis) then
+    Ergebnis := 20;
+  Log(Format('WSL-Prüfung: %d', [Ergebnis]));
+  if Ergebnis = 0 then Exit;
+  if Ergebnis = 30 then begin
+    if MsgBox(CustomMessage('WslReparatur'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then begin
+      if not Exec(ExpandConstant('{sys}\wsl.exe'), '--install --no-distribution',
+        ExpandConstant('{sys}'), SW_SHOW, ewWaitUntilTerminated, Ergebnis) then
+        Ergebnis := -1;
+      Log(Format('WSL-Aktivierung: %d', [Ergebnis]));
+      if (Ergebnis = 0) or (Ergebnis = 3010) then
+        MsgBox(CustomMessage('WslHinweis'), mbInformation, MB_OK)
+      else
+        MsgBox(CustomMessage('WslPrueffehler'), mbInformation, MB_OK);
+    end;
+    Exit;
+  end;
+  if Ergebnis <> 10 then begin
+    MsgBox(CustomMessage('WslPrueffehler'), mbInformation, MB_OK);
+    Exit;
+  end;
+  if MsgBox(CustomMessage('WslFrage'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then
+    Exit;
+  if not ExecAsOriginalUser(ExpandConstant('{sys}\wsl.exe'), '--install -d Debian --no-launch',
+    ExpandConstant('{app}'), SW_SHOW, ewWaitUntilTerminated, Ergebnis) then
+    Ergebnis := -1;
+  Log(Format('WSL-Installation: %d', [Ergebnis]));
+  if (Ergebnis = 0) or (Ergebnis = 3010) then
+    MsgBox(CustomMessage('WslFertig'), mbInformation, MB_OK)
+  else
+    MsgBox(CustomMessage('WslFehler'), mbError, MB_OK);
+end;
+
 function PostInstallParameters(): string;
 begin
   Result := '-NoProfile -ExecutionPolicy Bypass -File "' +
@@ -127,6 +184,7 @@ begin
     if ResultCode <> 0 then begin
       RaiseException(CustomMessage('NachinstallationFehler'));
     end;
+    WslEinrichten();
   end;
 end;
 
