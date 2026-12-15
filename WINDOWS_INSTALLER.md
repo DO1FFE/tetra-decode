@@ -6,6 +6,11 @@ Das Windows-Komplettpaket wird mit Inno Setup gebaut. Das deutsch-englische Alph
 
 ## Optionale WSL-Einrichtung
 
+Ab Version 2026.12.15.2 findet das Setup die native WSL-Anwendung auch
+aus einem 32-Bit-Hilfsprozess. Falls die Debian-Installation mit der
+Vorgängerversion direkt nach „Ja“ scheiterte, starte das neue Setup
+erneut. Eine vorhandene Linux-Distribution muss dafür nicht entfernt werden.
+
 Das interaktive Setup prüft im Benutzerkonto, ob die Standarddistribution
 mit Bash und wslpath startet. Fehlt eine Distribution, bietet es WSL mit
 Debian an. Bei einer registrierten Distribution mit fehlgeschlagenem Start

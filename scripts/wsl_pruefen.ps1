@@ -6,9 +6,11 @@ try {
     if (-not (Test-Path $pfad)) { exit 10 }
     $systeme = @(Get-ChildItem $pfad | Where-Object { $_.GetValue('DistributionName') })
     if (-not $systeme.Count) { exit 10 }
-    if (-not (Test-Path "$env:SystemRoot\System32\wsl.exe")) { exit 30 }
+    $systemordner = if ([Environment]::Is64BitProcess) { 'System32' } else { 'Sysnative' }
+    $wsl = "$env:SystemRoot\$systemordner\wsl.exe"
+    if (-not (Test-Path $wsl)) { exit 30 }
     $start = New-Object System.Diagnostics.ProcessStartInfo
-    $start.FileName = "$env:SystemRoot\System32\wsl.exe"
+    $start.FileName = $wsl
     $start.Arguments = '--exec bash -c "command -v wslpath && test -x /bin/sh"'
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true

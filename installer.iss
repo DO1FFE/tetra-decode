@@ -155,9 +155,16 @@ begin
   end;
   if MsgBox(CustomMessage('WslFrage'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then
     Exit;
-  if not ExecAsOriginalUser(ExpandConstant('{sys}\wsl.exe'), '--install -d Debian --no-launch',
-    ExpandConstant('{app}'), SW_SHOW, ewWaitUntilTerminated, Ergebnis) then
+  { Der ursprüngliche Benutzer kann über einen 32-Bit-Hilfsprozess gestartet werden. }
+  Parameter := '-NoProfile -NonInteractive -Command "' +
+    '$wsl = if ([Environment]::Is64BitProcess) { ''{0}\System32\wsl.exe'' } else { ''{0}\Sysnative\wsl.exe'' }; ' +
+    '& $wsl --install -d Debian --no-launch; if ($null -eq $LASTEXITCODE) { exit 1 }; exit $LASTEXITCODE"';
+  StringChangeEx(Parameter, '{0}', ExpandConstant('{win}'), True);
+  if not ExecAsOriginalUser(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Parameter,
+    ExpandConstant('{app}'), SW_SHOW, ewWaitUntilTerminated, Ergebnis) then begin
+    Log(Format('Startfehler der WSL-Einrichtung: %d', [Ergebnis]));
     Ergebnis := -1;
+  end;
   Log(Format('WSL-Installation: %d', [Ergebnis]));
   if (Ergebnis = 0) or (Ergebnis = 3010) then
     MsgBox(CustomMessage('WslFertig'), mbInformation, MB_OK)
