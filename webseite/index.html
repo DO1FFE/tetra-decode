@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TETRA Decode 2026.12.16.2 – Windows-Download und Anleitung</title>
-<meta name="description" content="TETRA Decode 2026.12.16.2 für Windows x64 mit Kanalspektrum, Wasserfall, Favoriten und Audiodiagnose. Download, SHA-256 und Anleitung.">
+<title>TETRA Decode 2026.12.16.5 – Windows-Download und Anleitung</title>
+<meta name="description" content="TETRA Decode 2026.12.16.5 für Windows x64 mit Kanalspektrum, Wasserfall, Favoriten und Audiodiagnose. Download, SHA-256 und Anleitung.">
 <link rel="icon" type="image/png" sizes="16x16" href="funkmast-16.png">
 <link rel="icon" type="image/png" sizes="32x32" href="funkmast-32.png">
 <link rel="apple-touch-icon" href="funkmast-256.png">
@@ -16,9 +16,9 @@
 <section class="start">
 <div><small>Windows x64 &nbsp; / &nbsp; Deutsch &amp; English</small>
 <h1>TETRA Decode</h1>
-<p class="intro">Vom SDR-Stick zum digitalen Funkempfang. Prüfe Signalstärke und Empfangsqualität, lies Meldungen und höre unverschlüsselte Sprache.</p>
-<a class="laden" href="https://github.com/DO1FFE/tetra-decode/releases/download/alpha-2026.12.16.2-de-en/TETRA-Decode-Windows-Alpha-DE-EN-Setup.exe"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 2v13m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>Installer herunterladen</a>
-<p class="info">Alpha 2026.12.16.2 · 698,6 MB · EXE</p>
+<p class="intro">Empfange TETRA mit deinem RTL-SDR-Stick direkt unter Windows. Prüfe die Signalqualität und höre unverschlüsselte Sprache ohne WSL.</p>
+<a class="laden" href="https://github.com/DO1FFE/tetra-decode/releases/download/alpha-2026.12.16.5-de-en/TETRA-Decode-2026.12.16.5-Windows-x64-Setup.exe"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 2v13m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>Installer herunterladen</a>
+<p class="info">Alpha 2026.12.16.5 · Komplettpaket · 698,6 MB · EXE</p>
 <a href="#prüfung">SHA-256 prüfen</a></div>
 <figure><figcaption><span>● &nbsp; Spektrum</span> Simulation</figcaption>
 <svg viewBox="0 0 400 160" aria-hidden="true"><defs><pattern id="gitter" width="40" height="32" patternUnits="userSpaceOnUse"><path d="M0 32V0H40" fill="none" stroke="#375266"/></pattern><linearGradient id="verlauf" x2="0" y2="1"><stop stop-color="#4ef0c8" stop-opacity=".55"/><stop offset="1" stop-color="#4ef0c8" stop-opacity="0"/></linearGradient></defs>
@@ -28,9 +28,11 @@
 <div class="wert">S-Meter <strong>S9 +5 dB</strong></div></figure>
 </section>
 <section id="neu">
-<small>Alpha 2026.12.16.2</small>
+<small>Alpha 2026.12.16.5</small>
 <h2>Neu im Direktempfang</h2>
 <div class="neuheiten">
+<div><h3>Nativer Windows-Decoder</h3><p>Die neue Synchronisation und die Verarbeitung von Sprach- und Teilrahmen sollen Audioaussetzer verringern. Die <b>Diagnose</b> zeigt für 350 Zeitschlitze, wie viele erkannt, verpasst oder korrigiert wurden und wie oft sich der Decoder neu synchronisiert hat.</p></div>
+<div><h3>Zuverlässigere Netzkennung</h3><p>Der Decoder verwirft fehlerhafte Synchronisationsblöcke. Eine Kennung braucht mindestens drei gültige Treffer und eine Mehrheit unter den letzten 32 gültigen Beobachtungen. Bei eindeutiger Zuordnung sichert das Programm die Bereichssuche vor der Bereinigung alter Mehrfacheinträge.</p></div>
 <div><h3>Kanalspektrum und Wasserfall</h3>
 <p>Öffne <b>Kanalspektrum</b>, während der Empfang läuft. Der Wasserfall zeigt bis zu 90 Messläufe, den neuesten ganz oben. Mit <b>Autopegel</b> passt sich die Skala an. <b>Glätten</b> beruhigt die Kurve, die Messwerte bleiben unverändert.</p></div>
 <div><h3>Frequenzen auswählen und merken</h3>
@@ -38,28 +40,22 @@
 <div><h3>Aufnahmen verwalten</h3>
 <p>Aktiviere <b>WAV speichern</b> für die laufende Sitzung. Unter <b>Aufnahmen</b> kannst du digitale Stille verwerfen, eine Mindestdauer festlegen und mit FFmpeg zusätzlich MP3-Dateien erstellen. Alters- und Speichergrenzen sind zunächst aus. Aktivierst du sie, werden ältere TD-Aufnahmen dauerhaft gelöscht.</p></div>
 <div><h3>Audioaussetzer untersuchen</h3>
-<p>Unter Windows startet die Wiedergabe im Direktempfang mit 320 ms Vorlauf. Die <b>Diagnose</b> zeigt für die letzten 30 erkannten Lücken, wie viel Zeit zwischen den Audiolieferungen verging. Sie erfasst fehlende Audiodaten und Wartezeit beim Wiederauffüllen getrennt. Den Bericht kannst du als Textdatei speichern.</p></div>
+<p>Die Anzeige unterscheidet Pausen im eingehenden Audiostrom von geschätzten Aussetzern bei der Wiedergabe. Unter <b>Diagnose</b> findest du auch die Anzahl der Vollrahmen und Teilrahmen.</p></div>
 </div>
 <p class="info">Das neue Funkmast-Logo findest du im Setup und in der Taskleiste. Die Versionsnummer steht in der Titelleiste, auch in der erweiterten Ansicht.</p>
 </section>
 <section id="anleitung"><small>Erste Schritte</small><h2>Installation und Empfang</h2>
 <ol>
 <li><h3>Komplettpaket installieren</h3>Du brauchst Windows 10 oder 11 auf einem x64-PC, Administratorrechte, einen RTL-SDR-Stick und eine passende Antenne. Vergleiche die Prüfsumme, öffne die EXE und wähle Deutsch oder Englisch. Das Setup enthält Radioconda, SDR-Werkzeuge und Decoder.</li>
-<li><h3>WSL für Audio einrichten</h3>Der Assistent prüft deine Linux-Standarddistribution. Startet sie, geht es automatisch weiter. Fehlt eine Distribution, wähle <b>Ja</b>, um Debian herunterzuladen und bei Bedarf WSL zu aktivieren. Mit <b>Nein</b> überspringst du diesen Schritt. Starte Windows bei Bedarf neu und öffne das neu installierte Debian im Startmenü. Lege dein Linux-Konto an, bevor du TETRA Decode startest.</li>
+<li><h3>Bestehende Benutzerinstallation aktualisieren</h3>Wenn GNU Radio bereits eingerichtet ist und du TETRA Decode nur für dein Benutzerkonto installiert hast, kannst du alternativ das <a href="https://github.com/DO1FFE/tetra-decode/releases/download/alpha-2026.12.16.5-de-en/TETRA-Decode-2026.12.16.5-Windows-x64-Benutzer-Setup.exe">Benutzer-Setup (75,1 MB)</a> verwenden. Beende TETRA Decode vor dem Update. Beide Pakete enthalten den nativen Windows-Decoder.</li>
 <li><h3>Stick verbinden</h3>Schließe den Stick an und öffne TETRA Decode. Klicke auf <b>Stick starten</b>. Falls Windows den Stick nicht erkennt, prüfe die Treiberzuordnung mit dem mitgelieferten Zadig. Wähle nur die eindeutig identifizierte SDR-Schnittstelle für WinUSB. Ein falscher Treiber kann andere USB-Geräte außer Betrieb setzen.</li>
 <li><h3>Empfang starten</h3>Wähle <b>Einzelfrequenz</b> für einen festen Kanal oder <b>Bereich</b> für die Suche. Gib die Frequenz in MHz ein oder wähle den Suchbereich und klicke auf <b>Starten</b>. Ein einzelner Tuner prüft Kanäle nacheinander. Nutze das Programm ausschließlich für Aussendungen, zu deren Empfang du berechtigt bist.</li>
 </ol></section>
 <section><small>Bedienung</small><h2>Häufige Fragen</h2>
-<details><summary>Wie lese ich die Anzeigen?</summary><p>Das S-Meter zeigt den relativen Signalpegel. Die Empfangsqualität zählt fehlerfrei geprüfte Datenblöcke der letzten fünf Sekunden. „Spitze“ gibt den aktuellen Audio-Spitzenpegel an. Auch bei guten Empfangswerten kann die Alpha-Version noch Tonaussetzer haben.</p></details>
-<details><summary>Was tun, wenn das bisherige Setup direkt nach „Ja“ abbrach?</summary>
-<p>Der aktuelle Installer findet WSL auch über einen 32-Bit-Hilfsprozess. Lade das aktuelle Paket herunter und führe es erneut aus. Eine vorhandene Linux-Distribution kannst du behalten.</p>
-<p>Öffne nach der Einrichtung PowerShell und gib <code>wsl -l -v</code> ein. Steht Debian in der Liste, ist es registriert. Auch „Stopped“ bedeutet, dass es installiert ist. Starte es mit <code>wsl -d Debian</code> und schließe bei Bedarf die Kontoeinrichtung ab.</p></details>
-<details><summary>Was passiert, wenn die WSL-Prüfung fehlschlägt?</summary>
-<p>Ist bereits eine Distribution registriert, aber der Starttest schlägt fehl, bietet der Assistent die WSL-Einrichtung ohne weitere Distribution an. Bei unklarem Prüfergebnis zeigt er einen Hinweis. Die Einrichtung erfolgt nur nach deiner Zustimmung und kann Internetzugang und Administratorrechte erfordern. Es gibt keinen erzwungenen Neustart. Bei einer stillen Installation entfällt die Prüfung.</p>
-<p>Öffne PowerShell und prüfe mit <code>wsl --status</code> und <code>wsl -l -v</code> den Zustand. Starte die Standarddistribution mit <code>wsl</code>. Sie muss Bash und wslpath bereitstellen. Falls noch keine Distribution vorhanden ist, kannst du die Einrichtung in PowerShell mit Administratorrechten über <code>wsl --install -d Debian</code> nachholen. Starte anschließend TETRA Decode erneut.</p></details>
-<details><summary>Warum höre ich keinen Ton?</summary><p>Prüfe das Windows-Ausgabegerät und die WSL-Installation mit <code>wsl -l -v</code>. Hebe die Kennungsauswahl auf, um alle verfügbaren Rufe zuzulassen. Der Kanal kann gerade ausschließlich Daten übertragen. Die automatische Wiedergabe setzt unterstützte, unverschlüsselte Sprache voraus.</p></details>
+<details><summary>Wie lese ich die Anzeigen?</summary><p>Das S-Meter zeigt den relativen Pegel. Ein höherer geschätzter Signal-Rausch-Abstand (SNR) und eine niedrigere Fehlervektorgröße (EVM) sprechen für ein besseres Signal. Die Diagnose zeigt zusätzlich die CRC-Prüfergebnisse der letzten fünf Sekunden.</p></details>
+<details><summary>Warum höre ich keinen Ton?</summary><p>Prüfe das Windows-Ausgabegerät und die Kennungsauswahl. Der Kanal kann gerade ausschließlich Daten übertragen. Bei einem Verschlüsselungshinweis bleibt die Wiedergabe vorsorglich stumm. Der Hinweis kann auch einen Netzdienst betreffen.</p></details>
 <details><summary>Wie filtere ich Meldungen und ändere die Sprache?</summary><p>Über „Alle Kennungen“ wählst du mehrere Kennungen aus. Unter „Ausblenden“ kannst du einzelne Meldungsarten ausblenden. Oben rechts neben „Erweitert“ wechselst du zwischen Deutsch und Englisch.</p></details>
-<details id="prüfung" open><summary>Wie prüfe ich den Download?</summary><p>Öffne PowerShell im Downloadordner und führe diesen Befehl aus.</p><pre>Get-FileHash .\TETRA-Decode-Windows-Alpha-DE-EN-Setup.exe -Algorithm SHA256</pre><p>Vergleiche alle Zeichen mit diesem SHA-256-Wert. Bei Abweichungen die Datei nicht starten.</p><pre>d638bed46f3d388f524d582d33c7a59387c3e5bb9cbadd41ac2de4e148d384a6</pre><p><a href="https://github.com/DO1FFE/tetra-decode/releases/download/alpha-2026.12.16.2-de-en/TETRA-Decode-Windows-Alpha-DE-EN-Setup.exe.sha256">Prüfsummendatei</a> · <a href="https://github.com/DO1FFE/tetra-decode/releases/tag/alpha-2026.12.16.2-de-en">Version auf GitHub</a></p></details>
+<details id="prüfung" open><summary>Wie prüfe ich den Download?</summary><p>Öffne PowerShell im Downloadordner und führe diesen Befehl aus.</p><pre>Get-FileHash .\TETRA-Decode-2026.12.16.5-Windows-x64-Setup.exe -Algorithm SHA256</pre><p>Vergleiche alle Zeichen mit diesem SHA-256-Wert. Bei Abweichungen die Datei nicht starten.</p><pre>95bae9248584ec453756e3bd6f5d52a8db9e222330b43da54a54e682ebc8a809</pre><p><a href="https://github.com/DO1FFE/tetra-decode/releases/download/alpha-2026.12.16.5-de-en/TETRA-Decode-2026.12.16.5-Windows-x64-Setup.exe.sha256">Prüfsumme Komplettpaket</a></p><p>Für das Benutzer-Setup gilt folgende SHA-256-Prüfsumme.</p><pre>b65f88c759e93dd1c4bdf45a0c58218545ff648340e952910ecd3acf61f7b0a6</pre><p><a href="https://github.com/DO1FFE/tetra-decode/releases/download/alpha-2026.12.16.5-de-en/TETRA-Decode-2026.12.16.5-Windows-x64-Benutzer-Setup.exe.sha256">Prüfsumme Benutzer-Setup</a> · <a href="https://github.com/DO1FFE/tetra-decode/releases/tag/alpha-2026.12.16.5-de-en">Version auf GitHub</a></p></details>
 </section></main>
 <footer><span>© 2026 Erik Schauer, <a href="mailto:do1ffe@darc.de">do1ffe@darc.de</a></span><a href="https://do1ffe.de/impressum">Impressum</a><a href="https://do1ffe.de/datenschutz">Datenschutz</a></footer>
 </body></html>
