@@ -5,6 +5,13 @@ from übersetzungen import aktuelle_sprache, anzeigetext
 
 
 _TEXTE = {
+    "Sprache · Vollrahmen / Teilrahmen / ausgelassen": "Voice · full frames / half frames / skipped",
+    "350 Zeitschlitze · erkannt / verpasst / korrigiert / neu synchronisiert": "350 slots · detected / missed / realigned / resynchronized",
+    "Lieferpausen über 500 ms · einschließlich möglicher Funkpausen": "Delivery gaps over 500 ms · includes possible radio pauses",
+    "Längste digitale Stille": "Longest digital silence",
+    "Keine WSL-Messwerte verfügbar": "No WSL measurements available",
+    "UDP → CODEC → WINDOWS → PCM im Wiedergabepuffer": "UDP → CODEC → WINDOWS → PCM in playback buffer",
+    "Rückkehr · Messpunkt · vorherige Lieferphase (ms) · Abstand (ms)": "Resumption · Stage · Previous delivery period (ms) · Gap (ms)",
     "Gefilterter Kanal · 256 Messpunkte": "Filtered channel · 256 samples",
     "Warte auf Kanaldaten des Kanalfilters": "Waiting for channel filter data",
     "Kein laufender Empfang": "Reception stopped",
@@ -23,7 +30,7 @@ _TEXTE = {
     "Gespeicherten Netzinhaber auswählen. Starten aktiviert die gesamte Frequenz.": "Select a saved network operator. Start receives all traffic on that frequency.",
     "Bitte zuerst den SDR-Stick starten.": "Start the SDR first.",
     "Zuteilungsinhaber laut Bundesnetzagentur · 03.12.2026 · Keine Aussage zum einzelnen Nutzer": "Licence holder according to the German Federal Network Agency · 3 Dec 2026 · Does not identify individual users",
-    "Anteil der empfangenen Blöcke mit gültiger CRC-Prüfsumme in den letzten 5 Sekunden. Verpasste Blöcke und die Verständlichkeit der Sprache werden nicht erfasst.": "Percentage of received blocks with a valid CRC in the last 5 seconds. Excludes missed blocks and does not measure speech intelligibility.",
+    "QPSK-Schätzung nach DSD-neo. Höhere SNR und kleinere EVM sind besser. Median der letzten Sekunde. Die CRC-Prüfungen stehen in der Diagnose.": "QPSK estimate based on DSD-neo. Higher SNR and lower EVM are better. Median over the last second. See Diagnostics for CRC checks.",
     "Kanalpegel · 6 dB je S-Stufe · ab S9 in dB. Ohne Abgleich gilt S9 = −40 dBFS.": "Channel level · 6 dB per S-unit · dB above S9. Uncalibrated S9 = −40 dBFS.",
     "S9-Referenz für den aktuellen Kanal und die feste Verstärkung einstellen": "Set the S9 reference for the current channel and fixed gain",
     "S9 automatisch messen…": "Measure S9 automatically…",
@@ -64,7 +71,7 @@ _TEXTE = {
     "Sprachdecoder fehlt": "Voice decoder unavailable",
     "Kein Kanal bestätigt. Neue Suche in 10 Sekunden.": "No channels confirmed. Scanning again in 10 seconds.",
     "Audioausgang nicht verfügbar": "Audio output unavailable",
-    "Verschlüsselung erkannt · stumm": "Encryption detected · Muted",
+    "Verschlüsselungshinweis · vorsorglich stumm": "Encryption indication · Muted as a precaution",
     "Markierte Meldungsarten werden nur im Protokoll ausgeblendet.": "Selected message types are hidden only in the log.",
     "Filter aktiv · Keine sichtbaren Meldungen.": "Filter active · No visible messages.",
     "Hier erscheinen Steuerdaten und Textmeldungen.": "Signalling and text messages appear here.",
@@ -90,6 +97,11 @@ _TEXTE = {
 
 # Nur von der Anwendung erzeugte Bestandteile übersetzen.
 _BAUSTEINE = {
+    "Signalqualität": "Signal quality", "warte auf Symbole": "waiting for symbols",
+    "keine aktuellen Messwerte": "no recent measurements",
+    "QPSK-Schätzung nach DSD-neo · kleinere EVM ist besser": "QPSK estimate based on DSD-neo · lower EVM is better",
+    "FUNK → WINDOWS → PCM im Wiedergabepuffer": "RADIO → WINDOWS → PCM in playback buffer",
+    "PCM-Pausen über 500 ms": "PCM gaps over 500 ms", "Letzte Pause": "Last gap",
     "Gespeicherte Bereichssuche nicht lesbar": "Cannot read saved range scan",
     "Gespeicherte Bereichssuche": "Saved range scan", "Frequenzen": "frequencies",
     "Bereichssuche konnte nicht gespeichert werden": "Could not save range scan",

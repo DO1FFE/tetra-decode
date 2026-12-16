@@ -5,7 +5,7 @@ import threading
 import shutil
 import argparse
 from collections import deque
-from audiopuffer import Audiopuffer
+from audiopuffer import Audiomessung, Audiopuffer
 from direktsprache import direkttext
 import logging
 import math
@@ -687,16 +687,17 @@ def _kurzer_prozessfehler(stderr_data) -> str:
 
 
 def _tetra_line_indicates_encryption(line: str) -> bool:
-    encr = re.search(r"\bEncr=(\d+)\b", line, re.IGNORECASE)
-    if encr:
-        return int(encr.group(1)) > 0
-    air = re.search(r"\bAir encryption:\s*(\d+)\b", line, re.IGNORECASE)
-    if air:
-        return int(air.group(1)) > 0
+    # Auch ein Netzdienst oder eine fremde Ressource kann die Sperre auslösen.
+    werte = re.findall(r"\b(?:Encr=|Air encryption:\s*)(\d+)\b", line, re.I)
+    if any(int(wert) for wert in werte):
+        return True
+    line = re.sub(r"\bNOT ENCRYPTED\b", "", line, flags=re.I)
     return bool(re.search(r"\b(?:ENCRYPTED|CIPHER)\b", line, re.IGNORECASE))
 
 
 def _tetra_line_indicates_clear_audio(line: str) -> bool:
+    if "CRC=0" in line or _tetra_line_indicates_encryption(line):
+        return False
     encr = re.search(r"\bEncr=(\d+)\b", line, re.IGNORECASE)
     if encr:
         return int(encr.group(1)) == 0
@@ -749,7 +750,7 @@ def _classify_tetra_lines(lines, bits_size=0):
         if encrypted:
             audio_status = "verschlüsselt"
         elif clear_audio and (voice_service or resource):
-            if _wsl_tetra_audio_backend_available() or _legacy_audio_decoder_available():
+            if TetraAudioBackend.available() or _legacy_audio_decoder_available():
                 audio_status = "unverschlüsselt"
             else:
                 audio_status = "unverschlüsselt, Backend fehlt"
@@ -823,8 +824,35 @@ class Empfangsqualität:
     muster = re.compile(r"\bCRC COMP:\s*0x[0-9a-fA-F]{4}\s+(OK|WRONG)\b")
 
     def __init__(self):
+        self.symbole = deque(maxlen=256)
         self.blöcke = deque(maxlen=4096)
         self.sperre = threading.Lock()
+
+    def symbolwerte(self, zeile):
+        treffer = re.fullmatch(rb"QUALITAET (-?\d+\.\d+) (\d+\.\d+)", zeile.strip())
+        if treffer:
+            snr, evm = map(float, treffer.groups())
+            if math.isfinite(snr) and math.isfinite(evm):
+                with self.sperre:
+                    self.symbole.append((time.monotonic(), snr, evm))
+
+    def signalanzeige(self):
+        werte = self.signal()
+        return "Signalqualität · " + (werte or "keine aktuellen Messwerte")
+
+    def signal(self, verlauf=False):
+        with self.sperre:
+            jetzt = time.monotonic()
+            if not self.symbole or jetzt - self.symbole[-1][0] > 1.5:
+                return ""
+            werte = [(s, e) for t, s, e in self.symbole if jetzt - t < (30 if verlauf else 1)]
+        if not werte:
+            return ""
+        snr, evm = zip(*werte)
+        if verlauf:
+            return (f"SNR min / max · {min(snr):.1f} / {max(snr):.1f} dB · "
+                    f"EVM min / max · {min(evm):.1f} / {max(evm):.1f} % · ≤ 30 s").replace(".", ",")
+        return f"SNR ≈ {np.median(snr):.1f} dB · EVM {np.median(evm):.1f} %".replace(".", ",")
 
     def erfassen(self, zeile):
         if "CRC COMP:" not in zeile:
@@ -841,6 +869,7 @@ class Empfangsqualität:
                 self.blöcke.popleft()
             anzahl = len(self.blöcke)
             gültig = sum(ok for _, ok in self.blöcke)
+        # CRC-Prüfungen erscheinen ausschließlich im Diagnosebericht.
         if not anzahl:
             return "Empfangsqualität · keine CRC-Prüfungen in 5 s"
         quote = f"{100 * gültig / anzahl:.1f}".replace(".", ",")
@@ -881,6 +910,22 @@ def _decoder_line_for_ui(line: str) -> bool:
     return False
 
 
+def geprüfte_decoderzeilen(zeilen):
+    """Ältere Decoder geben Prüfsumme, SB1 und Netzkennung getrennt aus."""
+    crc = sb1 = False
+    for zeile in zeilen:
+        text = zeile.strip()
+        bestätigt = sb1
+        sb1 = crc and bool(re.fullmatch(r"SB1\s+\S+\s+type1: [01]{60}", text))
+        crc = text == "CRC COMP: 0x1d0f OK"
+        if text.startswith("TMB-SAP SYNC"):
+            if bestätigt and "CRC=" not in text:
+                zeile = zeile.replace("TMB-SAP SYNC", "TMB-SAP SYNC CRC=1", 1)
+            if not netzkennung(zeile):
+                continue
+        yield zeile
+
+
 def _wichtige_decoder_zeilen(lines, limit: int = 120):
     wichtige = []
     for line in lines:
@@ -895,7 +940,7 @@ def _audio_hinweis_aus_tetra_zeilen(lines, bits_size=0):
     info = _classify_tetra_lines(lines, bits_size)
     audio = str(info.get("audio", ""))
     if audio in ("unverschlüsselt, Backend fehlt", "unverschlüsselt", "Audio möglich"):
-        if _wsl_tetra_audio_backend_available() or _legacy_audio_decoder_available():
+        if TetraAudioBackend.available() or _legacy_audio_decoder_available():
             return (
                 "Audiohinweis: unverschlüsselte TETRA-Sprache ist signalisiert; "
                 "das Audio-Backend kann PCM ausgeben."
@@ -905,7 +950,7 @@ def _audio_hinweis_aus_tetra_zeilen(lines, bits_size=0):
             "aber die aktuelle Windows-Pipeline liefert kein PCM-Audio."
         )
     if audio == "verschlüsselt":
-        return "Audiohinweis: TETRA-Sprache ist verschlüsselt; Audioausgabe bleibt aus."
+        return "Audiohinweis: Verschlüsselungshinweis, Audioausgabe bleibt vorsorglich aus."
     return ""
 
 
@@ -3006,7 +3051,7 @@ class TetraSignalSearchWorker(QtCore.QThread):
                     out = ""
                 lines = [
                     line.strip()
-                    for line in out.splitlines()
+                    for line in geprüfte_decoderzeilen(out.splitlines())
                     if line.strip() and line.strip() != "EOF"
                 ][:300]
                 self._terminate_processes()
@@ -3342,6 +3387,7 @@ class TetraAudioBackend:
         self.output_callback = output_callback
         self.audio_callback = audio_callback
         self.audio_mode = audio_mode or "safe"
+        self.messung = Audiomessung()
         self.port = 42100 + (os.getpid() % 1000)
         self._proc = None
         self._running = threading.Event()
@@ -3352,7 +3398,7 @@ class TetraAudioBackend:
 
     @staticmethod
     def available():
-        return bool(_wsl_tetra_audio_backend_available())
+        return bool(_windows_live_ordner() or _wsl_tetra_audio_backend_available())
 
     def tetra_rx_command(self):
         paths = _wsl_tetra_audio_backend_paths()
@@ -3380,7 +3426,7 @@ class TetraAudioBackend:
             return False
         backend = paths.get("backend")
         if backend:
-            backend_cmd = f"exec {shlex.quote(backend)}"
+            backend_cmd = f"export TETRA_AUDIO_MESSUNG=1; exec {shlex.quote(backend)}"
         else:
             backend_cmd = f"exec python3 {shlex.quote(paths['backend_py'])}"
         cmd = (
@@ -3450,7 +3496,7 @@ class TetraAudioBackend:
             war_aktiv = not self._muted
             self._muted = True
         if war_aktiv:
-            self.output_callback("Audioausgabe: verschlüsseltes Signal erkannt, PCM stumm.")
+            self.output_callback("Audioausgabe: Verschlüsselungshinweis, PCM vorsorglich stumm.")
 
     def _read_pcm(self):
         proc = self._proc
@@ -3466,6 +3512,7 @@ class TetraAudioBackend:
                     break
                 time.sleep(0.02)
                 continue
+            self.messung.eingang("WINDOWS", time.monotonic())
             with self._lock:
                 stumm = self._muted
             if not stumm:
@@ -3479,10 +3526,124 @@ class TetraAudioBackend:
             if not self._running.is_set():
                 break
             text = raw.decode("utf-8", errors="replace").strip()
+            if self.messung.status(text):
+                continue
             if not text or text == self._status:
                 continue
             self._status = text
             self.output_callback(f"Audioausgabe: {text}")
+
+
+def _windows_live_ordner():
+    """Nur eigene Programmverzeichnisse für die zusammengehörigen Decoder verwenden."""
+    if sys.platform != "win32":
+        return None
+    basis = PROJECT_ROOT if getattr(sys, "frozen", False) else os.path.join(PROJECT_ROOT, "installer_payload")
+    ordner = os.path.join(basis, "windows-live")
+    if all(os.path.isfile(os.path.join(ordner, name))
+           for name in ("tetra-live.exe", "cwin.exe", "swin.exe")):
+        return ordner
+    return None
+
+
+class WindowsLiveAudio(TetraAudioBackend):
+    """Gemeinsamer Status- und Rahmenstrom, zwei Windows-Pipes für den Sprachcodec."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.ordner = _windows_live_ordner()
+        self.audio_mode = "off" if self.audio_mode == "off" else "safe"
+        self.kanal = None
+        self._muted = True
+        self.stoppsperre = threading.Lock()
+        self.sprachkanal = None
+        self.letzter_burst = None
+        self.vollrahmen = self.teilrahmen = self.fremdrahmen = 0
+        self.taktwerte = None
+
+    def tetra_rx_command(self):
+        return [os.path.join(self.ordner, "tetra-live.exe")]
+
+    def start(self):
+        try:
+            self.kanal = subprocess.Popen(
+                [os.path.join(self.ordner, "cwin.exe")], stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
+                **_hidden_subprocess_kwargs())
+            self._proc = subprocess.Popen(
+                [os.path.join(self.ordner, "swin.exe")], stdin=self.kanal.stdout,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **_hidden_subprocess_kwargs())
+            self.kanal.stdout.close()
+            self._running.set()
+            self._threads = [threading.Thread(target=self._read_pcm, daemon=True)]
+            self._threads[0].start()
+            return True
+        except OSError as fehler:
+            self.stop()
+            self.output_callback(f"Windows-Sprachdecoder konnte nicht starten · {fehler}")
+            return False
+
+    def rahmen(self, text):
+        if text.startswith("TD-TAKT "):
+            if re.fullmatch(r"TD-TAKT \d{1,3} \d{1,3} \d{1,3} \d{1,3}", text):
+                self.taktwerte = tuple(map(int, text.split()[1:]))
+            return True
+        if not text.startswith("TD-RAHMEN "):
+            return False
+        treffer = re.fullmatch(r"TD-RAHMEN (\d{1,20}) ([1-4]) (\d{1,2}) ([01]{216}|[01]{432})", text)
+        if not treffer:
+            return True
+        nummer, schlitz, nutzung = map(int, treffer.groups()[:3])
+        if not 4 <= nutzung <= 63:
+            return True
+        bits = treffer[4]
+        with self._lock:
+            if self._muted or not self._running.is_set():
+                return True
+            # Bei parallelen Gesprächen bleibt ein Sprachdecoder auf einem Kanal.
+            # Zwei fehlende Wiederholungen einschließlich Steuerrahmen tolerieren.
+            abstand = nummer - self.letzter_burst if self.letzter_burst is not None else None
+            wechsel = self.sprachkanal != (schlitz, nutzung)
+            if abstand is not None and (abstand <= 0 or (wechsel and abstand <= 12)):
+                self.fremdrahmen += 1
+                return True
+            neu = abstand is not None and (wechsel or abstand > 12)
+            self.sprachkanal = (schlitz, nutzung)
+            self.letzter_burst = nummer
+            kanal = self.kanal
+        self.messung.eingang("FUNK", time.monotonic())
+        # ETSI-Eingabe mit sechs Kennwörtern und 432 vorzeichenbehafteten Werten.
+        import struct
+        block = [0] * 690
+        for i in range(6):
+            block[115 * i] = 0x6B21 + i
+        teil = len(bits) == 216
+        if teil:
+            self.teilrahmen += 1
+        else:
+            self.vollrahmen += 1
+        # Erste Hälfte mit Signalisierung bleibt leer. Der Codec setzt dafür BFI.
+        block[689] = 0x5440 | int(teil) | (int(neu) << 1)
+        for i, bit in enumerate(bits, start=216 if teil else 0):
+            block[1 + i + i // 114] = -127 if bit == "1" else 127
+        if kanal.stdin.write(struct.pack("<690h", *block)) != 1380:
+            raise OSError("Unvollständiger Sprachrahmen")
+        return True
+
+    def stop(self):
+        with self.stoppsperre:
+            self._running.clear()
+            kanal, self.kanal = self.kanal, None
+            sprache = self._proc
+            super().stop()
+            if kanal:
+                if kanal.poll() is None:
+                    kanal.kill()
+                kanal.wait(timeout=2)
+                kanal.stdin.close()
+                kanal.stdout.close()
+            if sprache:
+                sprache.stdout.close()
 
 
 class TetraDecoder(QtCore.QObject):
@@ -3502,6 +3663,7 @@ class TetraDecoder(QtCore.QObject):
         self.empfangsqualität = Empfangsqualität()
         self.direktton = False
         self.direktpuffer = None
+        self.audiomessung = Audiomessung()
         self.ppm = ppm
         self.gain = "max"
         self.device_id = None
@@ -3608,6 +3770,12 @@ class TetraDecoder(QtCore.QObject):
             and TetraAudioBackend.available()
         )
 
+    def _qualität_lesen(self, demodulator):
+        with demodulator.stderr as strom:
+            for zeile in strom:
+                if self._running.is_set():
+                    self.empfangsqualität.symbolwerte(zeile)
+
     def _pegel_lesen(self, kanal):
         with kanal.stderr as strom:
             for zeile in strom:
@@ -3644,11 +3812,14 @@ class TetraDecoder(QtCore.QObject):
     def _run_windows_audio_pipeline(self, frequency: float):
         demod_script = _official_demod_script()
         gnuradio_python = _find_gnuradio_python()
-        backend = TetraAudioBackend(
+        nativ = bool(_windows_live_ordner())
+        backend_typ = WindowsLiveAudio if nativ else TetraAudioBackend
+        backend = backend_typ(
             output_callback=self.meldung.emit,
             audio_callback=self._pcm_weitergeben,
-            audio_mode=self.requested_audio_mode,
+            audio_mode=('safe' if self.audio_requested else 'off') if nativ else self.requested_audio_mode,
         )
+        backend.messung = self.audiomessung
         if not demod_script or not gnuradio_python or not backend.start():
             self.meldung.emit("Audioausgabe: Live-Backend konnte nicht gestartet werden.")
             return
@@ -3662,7 +3833,8 @@ class TetraDecoder(QtCore.QObject):
             return
 
         self.meldung.emit(
-            "Nutze audiofähige TETRA-Pipeline "
+            "Windows-Liveempfang · Kanalfilter → Demodulation → Funkdecoder → Sprachcodec"
+            if nativ else "Nutze audiofähige TETRA-Pipeline "
             "(rtl_sdr -> Kanalfilter -> simdemod3.py -> WSL-tetra-rx -> ETSI-Codec)."
         )
         try:
@@ -3697,14 +3869,17 @@ class TetraDecoder(QtCore.QObject):
             pchan = self._kanalfilter(gnuradio_python, pconv.stdout, channelizer_env)
             if pconv.stdout:
                 pconv.stdout.close()
+            analyse = os.path.join(PROJECT_ROOT, "scripts", "signalqualitaet.py")
             p2 = subprocess.Popen(
-                [gnuradio_python, demod_script],
+                [gnuradio_python, analyse, demod_script],
                 stdin=pchan.stdout,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                env=_gnuradio_env_for(gnuradio_python),
                 **_hidden_subprocess_kwargs(),
             )
             self._procs.append(p2)
+            threading.Thread(target=self._qualität_lesen, args=(p2,), daemon=True).start()
             if pchan.stdout:
                 pchan.stdout.close()
             p3 = subprocess.Popen(
@@ -3724,11 +3899,13 @@ class TetraDecoder(QtCore.QObject):
 
             if p3.stdout:
                 gesperrt = False
-                for line in p3.stdout:
+                for line in geprüfte_decoderzeilen(p3.stdout):
                     if not self._running.is_set():
                         break
                     txt = line.strip()
                     if not txt or txt == "EOF":
+                        continue
+                    if nativ and backend.rahmen(txt):
                         continue
                     self.empfangsqualität.erfassen(txt)
                     if _tetra_line_indicates_encryption(txt):
@@ -3895,7 +4072,7 @@ class TetraDecoder(QtCore.QObject):
 
                 lines = [
                     line.strip()
-                    for line in (out or "").splitlines()
+                    for line in geprüfte_decoderzeilen((out or "").splitlines())
                     if line.strip() and line.strip() != "EOF"
                 ]
                 dekodiert = bool(lines)
@@ -3984,7 +4161,7 @@ class TetraDecoder(QtCore.QObject):
         self._audio_thread = None
         p3 = None
         try:
-            if self.audio_requested and self._windows_audio_pipeline_available():
+            if (self.audio_requested or _windows_live_ordner()) and self._windows_audio_pipeline_available():
                 self._run_windows_audio_pipeline(frequency)
                 return
 
@@ -4049,7 +4226,7 @@ class TetraDecoder(QtCore.QObject):
                 self._audio_thread.start()
 
             if p3 and p3.stdout:
-                for line in p3.stdout:
+                for line in geprüfte_decoderzeilen(p3.stdout):
                     if not self._running.is_set():
                         break
                     txt = line.rstrip()
@@ -4353,7 +4530,7 @@ class Stickprüfung(QtCore.QThread):
 
 def netzkennung(zeile):
     """Osmocom liefert die Kennungen im SYNC als Bitfolge und Dezimalwert."""
-    if "CRC=0" in zeile:
+    if not zeile.strip().startswith("TMB-SAP SYNC ") or re.findall(r"\bCRC=(\S+)", zeile) != ["1"]:
         return None
     paar = re.search(r"\bMCC\s+([01]{10})\((\d{1,4})\)\s+MNC\s+([01]{14})\((\d{1,5})\)", zeile)
     if paar:
@@ -4563,6 +4740,7 @@ class Schnellstart(QtWidgets.QWidget):
         self.aktiv = False
         self.prüfung = self.suche = self.dekoder = None
         self.spieler = DecodedAudioPlayer(self)
+        self.kanalmessung = Audiomessung()
         self.spieler.regeln = fenster.aufnahmeoptionen
         self.spieler.reserve_ms = 80 if self.spieler.BLOCK_MS == 40 else 0
         self.daten = {}
@@ -4651,8 +4829,8 @@ class Schnellstart(QtWidgets.QWidget):
         self.empfangsanzeige.setWordWrap(True)
         self.empfangsanzeige.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
         self.empfangsanzeige.setToolTip(
-            "Anteil der empfangenen Blöcke mit gültiger CRC-Prüfsumme in den letzten 5 Sekunden. "
-            "Verpasste Blöcke und die Verständlichkeit der Sprache werden nicht erfasst.")
+            "QPSK-Schätzung nach DSD-neo. Höhere SNR und kleinere EVM sind besser. "
+            "Median der letzten Sekunde. Die CRC-Prüfungen stehen in der Diagnose.")
         netzleiste.addWidget(self.empfangsanzeige, 1)
         rahmen.addLayout(netzleiste)
         messleiste = QtWidgets.QHBoxLayout()
@@ -4892,10 +5070,28 @@ class Schnellstart(QtWidgets.QWidget):
             _direkt_setzen(self.datei, "Gespeicherte Bereichssuche nicht lesbar · " + self.funddatei)
             self.funddatei = None
             return
+        # Alte Einzelkanalsitzungen ergänzten das Verzeichnis auch bei CRC-Fehlern.
+        # Nur bei eindeutiger Übereinstimmung mit der Bereichssuche bereinigen.
+        bereinigt = False
         for hz, (paare, profil) in kanäle.items():
+            if len(paare) > 1:
+                belege = {(art, wert) for frequenz, art, wert in daten
+                          if frequenz == hz and art in ("MCC", "MNC")}
+                eindeutig = {paar for paar in paare if belege == {
+                    ("MCC", str(paar[0])), ("MNC", str(paar[1]))}}
+                if len(eindeutig) == 1:
+                    if not bereinigt:
+                        try:
+                            sicherung = str(self.funddatei) + datetime.now().strftime(".%Y%m%d%H%M%S%f.bak")
+                            shutil.copy2(self.funddatei, sicherung)
+                            bereinigt = True
+                        except OSError:
+                            pass
+                    if bereinigt:
+                        paare = eindeutig
             for paar in paare or {None}:
                 self._netz_merken(hz, paar, profil)
-        self.funde_geändert = False
+        self.funde_geändert = bereinigt
         self.bereichsdaten.update(daten)
         self.daten.update(daten)
         self.geändert.update(dict.fromkeys(daten))
@@ -5238,6 +5434,7 @@ class Schnellstart(QtWidgets.QWidget):
         self._gain_bedienung()
         self.einzeln = self.modus.currentIndex() == 1
         self.daten.clear()
+        self.geändert.clear()
         self.netze.clear()
         self.netztreffer.clear()
         self.zeilen.clear()
@@ -5278,7 +5475,7 @@ class Schnellstart(QtWidgets.QWidget):
         self.hz = round(eintrag["frequency_hz"])
         _direkt_setzen(self.netzinfo, "Netzkennung · " + self._netztext(self.hz))
         self.netzinfo.show()
-        _direkt_setzen(self.empfangsanzeige, "Empfangsqualität · warte auf CRC-Prüfungen")
+        _direkt_setzen(self.empfangsanzeige, "Signalqualität · warte auf Symbole")
         self.empfangsanzeige.show()
         self.sendertext = f"{self.hz/1e6:.4f} MHz".replace(".", ",")
         _direkt_setzen(self.status, "Empfang · " + self.sendertext + (
@@ -5296,6 +5493,7 @@ class Schnellstart(QtWidgets.QWidget):
         if d.direktton and not self.auswahl:
             self._ton_starten(d)
         d.output.connect(self._daten)
+        self.kanalmessung = d.audiomessung
         d.spektrum_aktiv = True
         d.kanalspektrum.connect(self._kanalspektrum)
         d.pegel.connect(self._pegel)
@@ -5350,11 +5548,24 @@ class Schnellstart(QtWidgets.QWidget):
             netz = netzkennung(zeile)
             if not netz or not all(netz):
                 return
-            fund = hz, netz
-            self.netztreffer[fund] = self.netztreffer.get(fund, 0) + 1
-            if self.netztreffer[fund] != 3:
+            stimmen = self.netztreffer.setdefault(hz, deque(maxlen=32))
+            stimmen.append(netz)
+            treffer = stimmen.count(netz)
+            if treffer < 3 or 2 * treffer <= len(stimmen) or self.netze.get(hz) == {netz}:
                 return
-            self.netze.setdefault(hz, set()).add(netz)
+            self.netze[hz] = {netz}
+            self.netzverzeichnis.pop(hz, None)
+            gültig = {("MCC", str(netz[0])), ("MNC", str(netz[1]))}
+            for bestand in (self.daten, self.bereichsdaten):
+                for schlüssel in list(bestand):
+                    if (schlüssel[0] == hz and schlüssel[1] in ("MCC", "MNC")
+                            and schlüssel[1:] not in gültig):
+                        del bestand[schlüssel]
+                        self.geändert.pop(schlüssel, None)
+            if self.zeilen.keys() - self.daten.keys():
+                self.tabelle.setRowCount(0)
+                self.zeilen.clear()
+                self.geändert = dict.fromkeys(self.daten)
             self._netz_merken(hz, netz, profil or getattr(self, "eintrag", None))
             if live:
                 _direkt_setzen(self.netzinfo, "Netzkennung · " + self._netztext(hz))
@@ -5362,7 +5573,10 @@ class Schnellstart(QtWidgets.QWidget):
                 if eintrag[0] == hz:
                     self.geändert[eintrag] = None
             zeile = f"MCC {netz[0]} MNC {netz[1]}"
-        kennungen = empfangskennungen(zeile)
+            kennungen = gültig
+        else:
+            kennungen = {(art, wert) for art, wert in empfangskennungen(zeile)
+                         if art not in ("MCC", "MNC")}
         for art, wert in sorted(kennungen):
             self._merken(art, wert)
         if self.auswahl:
@@ -5513,6 +5727,20 @@ class Schnellstart(QtWidgets.QWidget):
         if lücken:
             zeilen.append(direkttext("Nr. · PCM-Abstand · Ohne PCM · Warteziel · Pufferziel (ms)"))
             zeilen.extend(" · ".join(map(str, eintrag)) for eintrag in lücken)
+        wsl, _, eingänge = self.kanalmessung.stand()
+        _, _, ausgänge = puffer.messung.stand()
+        zeilen.extend(["", direkttext("Lieferpausen über 500 ms · einschließlich möglicher Funkpausen"),
+                       direkttext("Längste digitale Stille") + f" · {puffer.pauseninfo()[2]} ms"])
+        if _windows_live_ordner():
+            zeilen.append(direkttext("FUNK → WINDOWS → PCM im Wiedergabepuffer"))
+        else:
+            if not wsl:
+                zeilen.append(direkttext("Keine WSL-Messwerte verfügbar"))
+            zeilen.append(direkttext("UDP → CODEC → WINDOWS → PCM im Wiedergabepuffer"))
+        zeilen.append(direkttext("Rückkehr · Messpunkt · vorherige Lieferphase (ms) · Abstand (ms)"))
+        # Die beiden Leser für Status und Audio laufen unabhängig voneinander.
+        for _, zeit, ort, phase, pause in sorted(eingänge + ausgänge):
+            zeilen.append(f"{zeit} · {ort} · {phase} · {pause}")
         return zeilen
 
     def _ton_starten(self, dekoder):
@@ -5530,7 +5758,7 @@ class Schnellstart(QtWidgets.QWidget):
             self.rufanzeige.rufe.clear()
             self.spieler.stop()
             self.tonzeit = 0
-            self.tonstatus = "Verschlüsselung erkannt · stumm"
+            self.tonstatus = "Verschlüsselungshinweis · vorsorglich stumm"
 
     def _ton(self, daten):
         if self.auswahl or self.sender() is not self.dekoder or not self.aktiv or not daten:
@@ -5580,7 +5808,7 @@ class Schnellstart(QtWidgets.QWidget):
     def _anzeigen(self):
         jetzt = time.monotonic()
         if self.aktiv and self.dekoder is not None:
-            _direkt_setzen(self.empfangsanzeige, self.dekoder.empfangsqualität.anzeige())
+            _direkt_setzen(self.empfangsanzeige, self.dekoder.empfangsqualität.signalanzeige())
         if self.spektrumzeit is not None and jetzt - self.spektrumzeit > 1.5:
             self._spektrum_leeren()
         if self.pegelzeit is not None and jetzt - self.pegelzeit > 1.5:
@@ -7256,6 +7484,19 @@ class MainWindow(QtWidgets.QMainWindow):
         zeilen = [datetime.now().isoformat(timespec="seconds"),
                   f"FFmpeg · {bool(shutil.which('ffmpeg'))}"]
         if direkt:
+            if self.schnell.dekoder is not None:
+                empfänger = self.schnell.dekoder._live_audio_backend
+                if isinstance(empfänger, WindowsLiveAudio):
+                    zeilen.append(direkttext("Sprache · Vollrahmen / Teilrahmen / ausgelassen") +
+                                  f" · {empfänger.vollrahmen} / {empfänger.teilrahmen} / {empfänger.fremdrahmen}")
+                    if empfänger.taktwerte:
+                        zeilen.append(direkttext("350 Zeitschlitze · erkannt / verpasst / korrigiert / neu synchronisiert")
+                                      + " · " + " / ".join(map(str, empfänger.taktwerte)))
+                qualität = self.schnell.dekoder.empfangsqualität
+                zeilen.append(direkttext(qualität.signalanzeige()))
+                zeilen.append(direkttext(qualität.anzeige()))
+                if verlauf_signal := qualität.signal(verlauf=True):
+                    zeilen.extend([verlauf_signal, direkttext("QPSK-Schätzung nach DSD-neo · kleinere EVM ist besser")])
             zeilen.extend(self.schnell.audiobericht())
         if c is None:
             return "\n".join(zeilen + ["", anzeigetext("Aufnahmen")] + verlauf())
@@ -7687,14 +7928,13 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _encrypted_signal(self):
         self.dec_audio_player.stop()
-        _anzeigetext_setzen(self.audio_status_label, "Audio-Status: Signal verschlüsselt")
-        _hinweis_setzen(self.audio_status_label, "Der Kanal signalisiert Luftschnittstellen-Verschlüsselung; "
-            "Audio wird deshalb nicht ausgegeben.")
+        _anzeigetext_setzen(self.audio_status_label, "Audio-Status: Verschlüsselungshinweis · vorsorglich stumm")
+        _hinweis_setzen(self.audio_status_label, "Der Hinweis kann das Netz oder einzelne Ressourcen betreffen. Audio bleibt vorsorglich stumm.")
         if not self._encrypted_notice_shown:
             self._encrypted_notice_shown = True
             self._append_plain_text(
                 self.log,
-                "Verschlüsseltes TETRA-Signal erkannt; Audioausgabe bleibt aus.",
+                "Verschlüsselungshinweis, Audioausgabe bleibt vorsorglich aus.",
             )
         self._refresh_dashboard_status()
 

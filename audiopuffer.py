@@ -5,6 +5,46 @@ import threading
 import time
 
 
+class Audiomessung:
+    """Nur Zeitabstände erfassen. Ein Abstand allein belegt keinen Sprachverlust."""
+
+    def __init__(self):
+        self.sperre = threading.Lock()
+        self.wsl = False
+        self.folgen = {}
+        self.ereignisse = deque(maxlen=120)
+        self.anzahl = {}
+
+    def _merken(self, quelle, vorher, dauer):
+        self.anzahl[quelle] = self.anzahl.get(quelle, 0) + 1
+        self.ereignisse.append((time.monotonic(), time.strftime("%H:%M:%S"), quelle, vorher, dauer))
+
+    def status(self, text):
+        if not text.startswith("TAKT "):
+            return False
+        teile = text.split()
+        with self.sperre:
+            if teile == ["TAKT", "BEREIT"]:
+                self.wsl = True
+            elif (len(teile) == 4 and teile[1] in ("UDP", "CODEC")
+                  and all(t.isdecimal() and len(t) <= 12 for t in teile[2:])):
+                self.wsl = True
+                self._merken(teile[1], int(teile[2]), int(teile[3]))
+        return True
+
+    def eingang(self, quelle, jetzt):
+        with self.sperre:
+            start, ende = self.folgen.get(quelle, (jetzt, jetzt))
+            if jetzt - ende > .5:
+                self._merken(quelle, round((ende-start)*1000), round((jetzt-ende)*1000))
+                start = jetzt
+            self.folgen[quelle] = start, jetzt
+
+    def stand(self):
+        with self.sperre:
+            return self.wsl, dict(self.anzahl), list(self.ereignisse)
+
+
 class Audiopuffer:
     START_MS = 240
     RAMPE = 40  # 5 ms bei 8 kHz
@@ -15,6 +55,9 @@ class Audiopuffer:
         self.mindestziel = min(440, self.START_MS + max(0, reserve_ms))
         self.ziel = self.mindestziel
         self.wartebytes = 0
+        self.messung = Audiomessung()
+        self.nullbytes = self.längste_nullfolge = 0
+        self.pausen = self.letzte_pause = 0
         self.lücken = deque(maxlen=30)
         self.mitschnitt = None
         self.beginn = self.letzter_eingang = None
@@ -42,6 +85,13 @@ class Audiopuffer:
         spitze = max(map(abs, memoryview(daten)[:len(daten) & ~1].cast("h")), default=0)
         with self.sperre:
             jetzt = time.monotonic()
+            self.messung.eingang("PCM", jetzt)
+            if self.letzter_eingang is not None and jetzt - self.letzter_eingang > .5:
+                self.pausen += 1
+                self.letzte_pause = round((jetzt - self.letzter_eingang) * 1000)
+                self.nullbytes = 0
+            self.nullbytes = 0 if spitze else self.nullbytes + len(daten)
+            self.längste_nullfolge = max(self.längste_nullfolge, self.nullbytes)
             if self.mitschnitt is not None:
                 self.mitschnitt.extend(daten)
             self.eingang += len(daten)
@@ -99,6 +149,10 @@ class Audiopuffer:
         with self.sperre:
             return ((self.fehlende_bytes - self.wartebytes) // 16, self.wartebytes // 16,
                     list(self.lücken))
+
+    def pauseninfo(self):
+        with self.sperre:
+            return self.pausen, self.letzte_pause, self.längste_nullfolge // 16
 
     def pegel(self):
         """Nur die Spitzen seit der letzten Anzeige zusammenfassen."""
@@ -192,7 +246,9 @@ class Audiopuffer:
                     f"Überläufe {self.überläufe} · Abrufverzug max. {self.verspätung} ms" +
                     (f" · PCM-Abstand (zuletzt/max.) {self.letzte_lücke}/{self.längste_lücke} ms"
                      f" · Eingefügte Stille {self.fehlende_bytes // 16} ms"
-                     if self.unterläufe else ""), self.ausgegeben)
+                     if self.unterläufe else "") +
+                    (f" · PCM-Pausen über 500 ms {self.pausen} · Letzte Pause {self.letzte_pause} ms"
+                     if self.pausen else ""), self.ausgegeben)
 
 
 # © 2026 Erik Schauer, do1ffe@darc.de

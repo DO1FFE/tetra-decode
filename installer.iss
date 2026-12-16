@@ -108,7 +108,14 @@ Source: "install.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "scripts\*"; DestDir: "{app}\scripts"; Excludes: "__pycache__\*,*.pyc"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "patches\*"; DestDir: "{app}\patches"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 Source: "third_party\osmo-tetra\*"; DestDir: "{app}\third_party\osmo-tetra"; Excludes: ".git,.git\*,__pycache__\*,*.pyc"; Flags: ignoreversion recursesubdirs createallsubdirs
+#if FileExists("installer_payload\windows-live\tetra-live.exe")
+#define WindowsLive
+Source: "installer_payload\windows-live\tetra-live.exe"; DestDir: "{app}\windows-live"; Flags: ignoreversion
+Source: "installer_payload\windows-live\cwin.exe"; DestDir: "{app}\windows-live"; Flags: ignoreversion
+Source: "installer_payload\windows-live\swin.exe"; DestDir: "{app}\windows-live"; Flags: ignoreversion
+#else
 Source: "installer_payload\wsl-audio-backend\tools\*"; DestDir: "{app}\tools"; Flags: ignoreversion recursesubdirs createallsubdirs
+#endif
 Source: "installer_payload\wsl-audio-backend\README.txt"; DestDir: "{app}\licenses\wsl-audio-backend"; Flags: ignoreversion
 Source: "installer_payload\wsl-audio-backend\licenses\*"; DestDir: "{app}\licenses\wsl-audio-backend"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "installer_payload\rtl-sdr\x64\*"; DestDir: "{commonappdata}\tetra-decode\rtl-sdr\x64"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -199,7 +206,9 @@ begin
     if ResultCode <> 0 then begin
       RaiseException(CustomMessage('NachinstallationFehler'));
     end;
+#ifndef WindowsLive
     WslEinrichten();
+#endif
   end;
 end;
 

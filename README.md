@@ -18,6 +18,8 @@ Zusätzliche Funktionen umfassen einen Scheduler für automatische Scan- und Dek
 
 **WAV speichern** schaltet die Aufnahme des freigegebenen Decoder-Audios ein und aus. Beim Empfangsstopp wird der Haken zurückgesetzt. **Aufnahmen** öffnet die gemeinsamen Dateiregeln einschließlich MP3. **Favoriten** nutzt dieselben Einträge wie der erweiterte Modus.
 
+**Signalqualität** zeigt beim Windows-Liveempfang den geschätzten Signal-Rausch-Abstand (SNR) und die relative Abweichung der Symbole von ihrer idealen Lage (EVM). Höhere SNR und kleinere EVM sind günstiger. Die Anzeige verwendet den Median der letzten Sekunde. Die Schätzung folgt dem [QPSK-Verfahren von DSD-neo](https://github.com/arancormonk/dsd-neo/blob/a828d7abdd56cb041d795c9312cebd6b811aebe2/src/io/radio/rtl_view_rings.cpp) mit [TETRA-Bandbreitenkorrektur](https://github.com/arancormonk/dsd-neo/blob/a828d7abdd56cb041d795c9312cebd6b811aebe2/src/dsp/snr_bias.cpp). Auch Rauschen kann Messwerte liefern. Die Diagnose zeigt zusätzlich die CRC-Prüfungen erkannter Blöcke und die Extremwerte der letzten 30 Sekunden.
+
 **Diagnose** trennt die geschätzte Stille beim Leerlaufen des Puffers von der Wartezeit beim Wiederauffüllen. Die letzten 30 erkannten Lücken des Audiopuffers erscheinen mit Lieferabstand und Pufferziel. Die CRC-Anzeige bezieht sich nur auf das angegebene Zeitfenster. Der Windows-Direktempfang mit 40-ms-Blöcken startet mit 320 ms statt 240 ms Vorlauf.
 
 ## Spektrum, Favoriten und Aufnahmen
@@ -92,7 +94,8 @@ Payload eingerichtet.
 Der komplette Windows-Installer liegt unter `dist-installer` und installiert
 die App, RTL-SDR, Zadig, die gebündelten nativen Osmocom-TETRA-Binaries
 (`tetra-rx.exe`, `float_to_bits.exe`), Radioconda/GNU Radio und das
-vollständige WSL-Live-Audio-Backend. Das Backend enthält vorgebaute
+jeweils gebaute Audio-Backend. Die native Variante läuft ohne WSL.
+Die bisherige WSL-Variante enthält vorgebaute
 x86_64-Linux-Werkzeuge, `cdecoder`, `sdecoder`, `tetra-audio-backend` und die
 benötigten Linux-Bibliotheken. Das Zielsystem benötigt dafür weder winget noch
 Chocolatey noch Internet-Zugriff.
@@ -202,7 +205,7 @@ direkt nach der Installation startbereit ist. `setup.ps1` und `install.ps1`
 bleiben nur als Entwickler-/Fallback-Skripte erhalten.
 
 Für Live-Audio aus unverschlüsselten TETRA-Sprachkanälen gibt es zusätzlich
-ein WSL-Backend. Der Offline-Installer bringt das Backend vollständig mit:
+ein WSL-Backend. Nur die WSL-Variante des Offline-Installers bringt es mit:
 gepatchtes `tetra-rx`, `cdecoder`, `sdecoder`, `tetra-audio-backend` und die
 benötigten Linux-Bibliotheken. Ein nachträglicher ETSI-Codec-Download oder
 die Installation von WSL-Buildpaketen ist dafür nicht nötig. Das Skript bleibt

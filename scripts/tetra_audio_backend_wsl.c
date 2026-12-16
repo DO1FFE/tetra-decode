@@ -23,6 +23,27 @@
 
 static volatile sig_atomic_t stopp_angefordert = 0;
 
+/* Zeitabstände ohne Sprachinhalte oder Kennungen über die Statuspipe melden. */
+struct messpunkt {
+    long long zuletzt, beginn;
+};
+
+static void eingang(struct messpunkt *punkt, const char *quelle)
+{
+    struct timespec zeit;
+    if (clock_gettime(CLOCK_MONOTONIC, &zeit) != 0)
+        return;
+    long long jetzt = (long long)zeit.tv_sec * 1000 + zeit.tv_nsec / 1000000;
+    if (punkt->zuletzt && jetzt - punkt->zuletzt > 500) {
+        fprintf(stderr, "TAKT %s %lld %lld\n", quelle,
+                punkt->zuletzt - punkt->beginn, jetzt - punkt->zuletzt);
+        punkt->beginn = jetzt;
+    } else if (!punkt->zuletzt) {
+        punkt->beginn = jetzt;
+    }
+    punkt->zuletzt = jetzt;
+}
+
 static void signal_handler(int signum)
 {
     (void)signum;
@@ -147,6 +168,8 @@ int main(int argc, char **argv)
     pid_t c_pid = -1;
     pid_t s_pid = -1;
     int rueckgabe = 0;
+    struct messpunkt udp = {0}, pcm_eingang = {0};
+    const bool messen = getenv("TETRA_AUDIO_MESSUNG") != NULL;
 
     signal(SIGINT, signal_handler);
     signal(SIGTERM, signal_handler);
@@ -190,6 +213,9 @@ int main(int argc, char **argv)
     fprintf(stderr, "[TETRA-Audio] hört auf UDP %s:%d\n", host, port);
     fflush(stderr);
 
+    if (messen)
+        fprintf(stderr, "TAKT BEREIT\n");
+
     while (!stopp_angefordert) {
         struct pollfd fds[2];
         fds[0].fd = udp_fd;
@@ -210,6 +236,8 @@ int main(int argc, char **argv)
             uint8_t paket[2048];
             ssize_t gelesen = recvfrom(udp_fd, paket, sizeof(paket), 0, NULL, NULL);
             if (gelesen >= MIN_FRAME_BYTES && memcmp(paket, "TRA:", 4) == 0) {
+                if (messen)
+                    eingang(&udp, "UDP");
                 if (schreibe_vollstaendig(c_stdin[1], paket + FRAME_PREFIX, TRAFFIC_BYTES) != 0) {
                     status_ausgeben("Codec-Pipe wurde geschlossen");
                     rueckgabe = 4;
@@ -223,6 +251,8 @@ int main(int argc, char **argv)
             for (;;) {
                 ssize_t gelesen = read(s_stdout[0], pcm, sizeof(pcm));
                 if (gelesen > 0) {
+                    if (messen)
+                        eingang(&pcm_eingang, "CODEC");
                     if (schreibe_vollstaendig(STDOUT_FILENO, pcm, (size_t)gelesen) != 0) {
                         stopp_angefordert = 1;
                         break;

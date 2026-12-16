@@ -18,6 +18,8 @@ the external decoder components.
 
 **Save WAV** toggles recording of permitted decoder audio and resets when reception stops. **Recordings** opens shared file rules including MP3. **Favourites** shares entries with advanced mode.
 
+**Signal quality** shows estimated SNR and error vector magnitude (EVM) during Windows live reception. Higher SNR and lower EVM are better. The display uses the last second’s median, based on the [DSD-neo QPSK estimator](https://github.com/arancormonk/dsd-neo/blob/a828d7abdd56cb041d795c9312cebd6b811aebe2/src/io/radio/rtl_view_rings.cpp) with TETRA bandwidth correction. Noise alone may produce readings. Diagnostics includes the last 30 seconds’ ranges and CRC results for detected blocks.
+
 **Diagnostics** separates estimated silence due to an empty buffer from time spent refilling it. The last 30 detected gaps include delivery intervals and buffer targets. CRC statistics cover only the displayed time window. On Windows, direct reception with 40 ms blocks starts with a 320 ms prebuffer instead of 240 ms.
 
 ## Spectrum, favourites and recordings
@@ -61,7 +63,7 @@ desktop shortcut is optional. The installer language and the application's
 saved language are separate settings.
 
 The complete package includes the application, RTL-SDR tools, Zadig,
-Osmocom-TETRA components, GNU Radio/Radioconda and the WSL audio backend.
+Osmocom-TETRA components, GNU Radio/Radioconda and either the native Windows or WSL audio backend.
 Installation requires administrator rights. The portable `tetra-decode.exe`
 contains the Python GUI dependencies but requires the external SDR and
 decoder tools separately.
@@ -69,8 +71,8 @@ decoder tools separately.
 Connect your receiver and make sure its driver is configured before starting
 a scan. In **Settings**, select the receiver and check its tuning settings.
 Then use the scan and decoder controls for your intended frequency range.
-TETRA voice playback requires the audio backend, usable WSL on Windows and
-an unencrypted voice channel. An English interface does not change decoder
+TETRA voice playback requires an audio backend and an unencrypted voice
+channel. The native Windows build runs without WSL. An English interface does not change decoder
 or hardware support.
 
 If the installer reports a post-installation error, consult

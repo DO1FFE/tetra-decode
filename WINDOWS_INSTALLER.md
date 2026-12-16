@@ -4,7 +4,24 @@ Diese deutsch-englische Fassung ist eine **Alpha-Version**.
 
 Das Windows-Komplettpaket wird mit Inno Setup gebaut. Das deutsch-englische Alpha-Paket wird als `dist-installer/TETRA-Decode-Windows-Alpha-DE-EN-Setup.exe` bereitgestellt.
 
-## Optionale WSL-Einrichtung
+## Nativer Windows-Liveempfang
+
+Das Inno-Setup-Skript wählt die native Variante, wenn `installer_payload/windows-live/tetra-live.exe` existiert. Dann sind auch `cwin.exe` und `swin.exe` erforderlich. Diese Variante überspringt die WSL-Einrichtung. Die GNU-Radio-Umgebung benötigt NumPy und das mitgelieferte Skript `scripts/signalqualitaet.py`.
+
+Der lokale Testbau verwendet unter Debian MinGW-w64 für x86-64, die Paketheader von libosmocore-dev 1.7.0 und den entpackten Quelltext von libosmocore 1.7.0. Der Codec-Bau erwartet die bereits für das Projekt vorbereiteten ETSI-Quellen. Beide Skripte arbeiten mit temporären Kopien.
+
+```sh
+python3 scripts/windows_live_bauen.py .build/libosmocore-1.7.0 installer_payload/windows-live
+python3 scripts/windows_codec_bauen.py .build/TETRA-Pruefung/codec/c-code installer_payload/windows-live
+```
+
+Der Windows-Empfänger hält den Zeittakt über bis zu 50 fehlende Bursts und sucht parallel nach den Trainingsfolgen. Die Verfahren orientieren sich an [TETRA-Kit](https://github.com/sct-wavelab/tetra-kit) und der [Phasenkorrektur von DSD-neo](https://github.com/arancormonk/dsd-neo/blob/main/include/dsd-neo/dsp/tetra_training.h). Der Code in `scripts/windows_zeittakt.c` wird beim Bauen in die temporäre Kopie eingebunden.
+
+Für die Sprachwiedergabe werden Zeitschlitz und Nutzungskennung zusammen ausgewählt. Bei einem geteilten Rahmen muss der erste Signalisierungsblock eine gültige Prüfsumme haben. Ist der zweite Block für Sprache verfügbar, verarbeitet der Kanaldecoder diese 216 Bit und markiert die erste Hälfte als fehlend. Die Freigabe erfolgt nach erkannter unverschlüsselter Signalisierung.
+
+Die drei Windows-Programme und die GUI müssen gemeinsam aktualisiert werden. Das letzte Füllwort der internen Kanalpipe kennzeichnet Teilrahmen und Kanalwechsel. Die Diagnose zählt je 350 Zeitschlitze erkannte und verpasste Bursts, Zeitkorrekturen und die Rückkehr zur Synchronisationssuche. Eine Zeitkorrektur kann auch bei einem erfolgreich erkannten Burst auftreten. Vor der Weitergabe sind die Rechte für die neu gebauten Programme zu prüfen.
+
+## Optionale WSL-Einrichtung für die bisherige Variante
 
 Ab Version 2026.12.15.2 findet das Setup die native WSL-Anwendung auch
 aus einem 32-Bit-Hilfsprozess. Falls die Debian-Installation mit der

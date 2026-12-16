@@ -343,6 +343,78 @@ class OberflächeTests(unittest.TestCase):
             uhr.return_value = 6
             self.assertIn("keine CRC", messung.anzeige())
 
+    def test_signalqualitaet_ersetzt_crc_und_veraltet(self):
+        messung = self.gui.Empfangsqualität()
+        with mock.patch.object(self.gui.time, "monotonic", return_value=0) as uhr:
+            messung.erfassen("CRC COMP: 0x1d0f OK")
+            messung.symbolwerte(b"QUALITAET nan 0")
+            self.assertIn("keine aktuellen Messwerte", messung.signalanzeige())
+            messung.symbolwerte(b"QUALITAET 20.000 11.000\r\n")
+            messung.symbolwerte(b"QUALITAET 16.000 15.000")
+            self.assertEqual(messung.signalanzeige(), "Signalqualität · SNR ≈ 18,0 dB · EVM 13,0 %")
+            self.assertIn("16,0 / 20,0", messung.signal(verlauf=True))
+            uhr.return_value = 2
+            self.assertIn("keine aktuellen Messwerte", messung.signalanzeige())
+            self.assertIn("CRC OK 1/1", messung.anzeige())
+
+    def test_signalqualitaet_konstellation(self):
+        from scripts.signalqualitaet import auswerten
+        import numpy as np
+        self.assertIsNone(auswerten(np.zeros(4096)))
+        self.assertIsNone(auswerten(np.ones(64) * (1 + 1j)))
+        symbole = np.tile([1+1j, 1-1j, -1-1j, -1+1j], 1024)
+        fehler = np.tile([.1, -.1], 2048)
+        snr, evm = auswerten(symbole * (1 + fehler))
+        self.assertAlmostEqual(evm, 10)
+        self.assertAlmostEqual(snr, 21.09029996)
+        schlechter, grösser = auswerten(symbole * (1 + 2 * fehler))
+        self.assertLess(schlechter, snr)
+        self.assertGreater(grösser, evm)
+
+    def test_windows_rahmen_nur_bei_freigabe(self):
+        import struct
+        backend = self.gui.WindowsLiveAudio(lambda text: None, lambda daten: None)
+        backend.kanal = mock.Mock()
+        backend.kanal.stdin.write.return_value = 1380
+        backend._running.set()
+        rahmen = "TD-RAHMEN 4 1 5 " + "10" * 216
+        self.assertTrue(backend.rahmen(rahmen))
+        backend.kanal.stdin.write.assert_not_called()
+        backend.set_clear_audio()
+        backend.rahmen(rahmen[:-1])
+        backend.rahmen(rahmen)
+        backend.set_encrypted()
+        backend.rahmen(rahmen.replace("4 1", "8 1"))
+        backend.kanal.stdin.write.assert_called_once()
+        block = struct.unpack("<690h", backend.kanal.stdin.write.call_args.args[0])
+        self.assertEqual(block[::115], tuple(range(0x6B21, 0x6B27)))
+        self.assertEqual(block[1:3], (-127, 127))
+
+    def test_zeitschlitz_teilrahmen_und_wechsel(self):
+        import struct
+        backend = self.gui.WindowsLiveAudio(lambda text: None, lambda daten: None)
+        backend.kanal = mock.Mock()
+        backend.kanal.stdin.write.return_value = 1380
+        backend._running.set()
+        backend.set_clear_audio()
+        for nummer, schlitz, nutzung, länge in (
+            (1, 1, 6, 432), (2, 2, 6, 432), (3, 3, 8, 432),
+            (5, 1, 6, 216), (5, 1, 6, 432), (9, 1, 7, 432),
+            (13, 1, 6, 432), (14, 2, 6, 216), (26, 2, 8, 432),
+            (27, 0, 7, 432), (28, 4, 3, 432), (29, 1, 5, 215),
+        ):
+            backend.rahmen(f"TD-RAHMEN {nummer} {schlitz} {nutzung} " + "1" * länge)
+        blöcke = [struct.unpack("<690h", r.args[0]) for r in backend.kanal.stdin.write.call_args_list]
+        self.assertEqual([b[-1] for b in blöcke], [0x5440, 0x5441, 0x5440, 0x5442])
+        werte = [blöcke[1][1 + i + i // 114] for i in range(432)]
+        self.assertEqual(werte, [0] * 216 + [-127] * 216)
+        self.assertEqual((backend.vollrahmen, backend.teilrahmen, backend.fremdrahmen), (3, 1, 5))
+        self.assertEqual(backend.sprachkanal, (2, 8))
+        self.assertTrue(backend.rahmen("TD-TAKT 340 10 3 0"))
+        self.assertEqual(backend.taktwerte, (340, 10, 3, 0))
+        backend.rahmen("TD-TAKT ungültig")
+        self.assertEqual(backend.taktwerte, (340, 10, 3, 0))
+
     def test_live_blockgröße(self):
         dekoder = self.gui.TetraDecoder()
         self.assertNotIn("-b", dekoder._rtl_sdr_cmd(421037500))
@@ -512,14 +584,32 @@ class OberflächeTests(unittest.TestCase):
             self.assertNotIn("123", s.kanal.text())
             self.assertEqual(s.tabelle.rowCount(), 2)
 
+    def test_verschlüsselungshinweise(self):
+        sperre = self.gui._tetra_line_indicates_encryption
+        frei = self.gui._tetra_line_indicates_clear_audio
+        self.assertFalse(sperre("NOT ENCRYPTED"))
+        self.assertFalse(frei("NOT ENCRYPTED"))
+        self.assertFalse(frei("CRC=0 RESOURCE Encr=0"))
+        for zeile in ("Air encryption: 1", "RESOURCE Encr=1", "Encr=0 ChanAlloc=ENCRYPTED",
+                      "Air encryption: 0 Encr=2", "CRC=0 Encr=1"):
+            self.assertTrue(sperre(zeile))
+            self.assertFalse(frei(zeile))
+
     def test_netzinhaber_je_frequenz(self):
         fenster = self._neues_fenster()
         fenster.schnellstart_einrichten()
         s = fenster.schnell
         hz = 421037500
-        zeile = f"TMB-SAP SYNC MCC {262:010b}(262) MNC {257:014b}(257)"
+        zeile = f"TMB-SAP SYNC CRC=1 MCC {262:010b}(262) MNC {257:014b}(257)"
         self.assertEqual(self.gui.empfangskennungen(zeile), {("MCC", "262"), ("MNC", "257")})
         self.assertIsNone(self.gui.netzkennung(zeile.replace("(257)", "(108)")))
+        alt = zeile.replace(" CRC=1", "")
+        self.assertIsNone(self.gui.netzkennung(alt))
+        self.assertIsNone(self.gui.netzkennung(zeile.replace("CRC=1", "CRC=10")))
+        block = ["CRC COMP: 0x1d0f OK", "SB1 01/18/4/000 type1: " + "0"*60]
+        geprüft = self.gui.geprüfte_decoderzeilen
+        self.assertEqual(list(geprüft(block + [alt, alt])), block + [zeile])
+        self.assertEqual(list(geprüft(["CRC COMP: 0x1234 WRONG", alt])), ["CRC COMP: 0x1234 WRONG"])
         with tempfile.TemporaryDirectory() as ordner:
             s.ablage = str(Path(ordner) / "Netz.csv")
             s._sammeln(hz, "SSI=123", True)
@@ -534,6 +624,16 @@ class OberflächeTests(unittest.TestCase):
             self.assertIn("Rheinbahn AG", s.tabelle.item(0, 5).text())
             self.assertNotIn("Rheinbahn", s._netztext(425387500))
             self.assertIn("262/257", Path(s.ablage).read_text(encoding="utf-8-sig"))
+            fremd = zeile.replace(f"{262:010b}(262)", f"{240:010b}(240)")
+            for _ in range(3):
+                s._sammeln(hz, fremd, True)
+            self.assertEqual(s.netze[hz], {(262, 257)})
+            s._sammeln(hz, fremd, True)
+            s._anzeigen()
+            self.assertEqual(s.netzverzeichnis[hz], {(240, 257)})
+            self.assertNotIn((hz, "MCC", "262"), s.daten)
+            for _ in range(2):
+                s._sammeln(hz, zeile, True)
             s.modus.setCurrentIndex(1)
             s.unternehmen.setCurrentIndex(1)
             self.assertEqual(s.frequenz.value(), 421.0375)
@@ -563,7 +663,7 @@ class OberflächeTests(unittest.TestCase):
         s.aktiv = True
         s.bestätigt = set()
         s.warteschlange = []
-        zeile = f"TMB-SAP SYNC MCC {262:010b}(262) MNC {257:014b}(257)"
+        zeile = f"TMB-SAP SYNC CRC=1 MCC {262:010b}(262) MNC {257:014b}(257)"
         s._kandidat({"confirmed": True, "frequency_hz": hz, "iq_mode": "conjugate",
                      "lines": [zeile] * 3 + ["SSI=123"]})
         s._kandidat({"confirmed": True, "frequency_hz": hz + 25000})
@@ -571,7 +671,16 @@ class OberflächeTests(unittest.TestCase):
         s.einzeln = True
         s._sammeln(hz, "SSI=123", True)
         s.stoppen()
+        pfad = Path(s.funddatei)
+        alt = json.loads(pfad.read_text("utf8"))
+        for frequenz, paare, profil in alt["kanäle"]:
+            if frequenz == hz:
+                paare.append([240, 257])
+        pfad.write_text(json.dumps(alt), "utf8")
         neu = öffnen()
+        self.assertEqual(neu.netzverzeichnis[hz], {(262, 257)})
+        self.assertTrue(any(json.loads(p.read_text("utf8")) == alt
+                            for p in pfad.parent.glob(pfad.name + ".*.bak")))
         self.assertEqual(neu.unternehmen.count(), 3)
         neu.unternehmen.setCurrentIndex(neu.unternehmen.findData(hz))
         self.assertIn("Rheinbahn AG", neu.unternehmen.currentText())
@@ -894,16 +1003,16 @@ class OberflächeTests(unittest.TestCase):
         fenster._encrypted_signal()
         protokoll = fenster.log.toPlainText()
         self.assertTrue(fenster._encrypted_notice_shown)
-        self.assertIn("verschlüsselt", fenster.audio_status_label.text())
+        self.assertIn("Verschlüsselungshinweis", fenster.audio_status_label.text())
         self._sprache_wechseln(fenster, "en")
-        self.assertIn("encrypted", fenster.audio_status_label.text().lower())
+        self.assertIn("encryption indication", fenster.audio_status_label.text().lower())
         self.assertIn("encrypt", fenster.audio_status_label.toolTip().lower())
         self.assertTrue(fenster._encrypted_notice_shown)
         self.assertEqual(fenster.log.toPlainText(), protokoll)
         fenster._encrypted_signal()
         self.assertEqual(fenster.log.toPlainText(), protokoll)
         self._sprache_wechseln(fenster, "de")
-        self.assertIn("verschlüsselt", fenster.audio_status_label.text())
+        self.assertIn("Verschlüsselungshinweis", fenster.audio_status_label.text())
 
     def test_bestätigte_kandidaten_behalten_status_frequenz_und_zählung(self):
         fenster = self._neues_fenster()

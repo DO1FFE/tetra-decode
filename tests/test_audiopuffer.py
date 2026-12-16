@@ -12,6 +12,33 @@ class AudiopufferTests(unittest.TestCase):
         self.uhr = zeit.start()
         self.addCleanup(zeit.stop)
 
+    def test_lange_pause_und_digitale_stille(self):
+        for i in range(7):
+            self.uhr.return_value = i / 2
+            self.p.einfügen(self.block)
+        self.uhr.return_value = 4.5
+        self.p.einfügen(bytes(320))
+        self.uhr.return_value = 4.52
+        self.p.einfügen(bytes(320))
+        self.assertEqual(self.p.pauseninfo(), (1, 1500, 40))
+        self.assertEqual(self.p.unterläufe, 0)
+        self.assertEqual(self.p.messung.stand()[2][0][-3:], ("PCM", 3000, 1500))
+
+    def test_messpunkte_und_begrenzter_verlauf(self):
+        m = self.p.messung
+        self.assertFalse(m.status("Fehler"))
+        m.status("TAKT UDP x 1000")
+        self.assertFalse(m.stand()[0])
+        m.status("TAKT BEREIT")
+        self.assertTrue(m.stand()[0])
+        for i in range(125):
+            m.status("TAKT UDP 2940 1060")
+        m.status("TAKT CODEC 2941 1059")
+        _, anzahl, daten = m.stand()
+        self.assertEqual(anzahl, {"UDP": 125, "CODEC": 1})
+        self.assertEqual(len(daten), 120)
+        self.assertEqual(daten[-1][-3:], ("CODEC", 2941, 1059))
+
     def test_vorlauf_und_kurze_meldung(self):
         self.p.einfügen(self.block)
         self.assertEqual(self.p.abholen(160), bytes(320))
