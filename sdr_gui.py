@@ -17,7 +17,8 @@ import json
 from meldungstext import MELDUNGSARTEN, Rufanzeige, Telegrammfolgen, meldungsart, meldungstext
 from netzinhaber import NETZINHABER
 import csv
-from empfangsanzeige import Empfangsleiste, Tabellenwert, system_dunkel, wort
+from empfangsanzeige import NUTZUNG, nutzungsname, Empfangsleiste, Tabellenwert, system_dunkel, wort
+from zeitschlitze import Vierkanalton, ZeitschlitzDecoder, Platzverlauf
 from aufnahmeverwaltung import ffmpeg_pfad, Aufnahme, Sprachaufnahme, geprüfte_regeln, verlauf
 import time
 import tempfile
@@ -1469,7 +1470,7 @@ def _starte_cli_modus(fehlermeldung: str) -> None:
         "--audio-record",
         dest="audio_record",
         action="store_true",
-        help=anzeigetext("Dekodiertes Audio als WAV speichern (setzt Audio-Wiedergabe voraus)."),
+        help=anzeigetext("Dekodiertes Audio als MP3 speichern (setzt Audio-Wiedergabe voraus)."),
     )
     record_group.add_argument(
         "--kein-audio-record", "--no-audio-record",
@@ -3176,13 +3177,14 @@ class DecodedAudioPlayer(QtCore.QObject):
         werte = np.frombuffer(block, dtype=np.int16)
         return np.rint(werte * (prozent / 100)).astype(np.int16).tobytes()
 
-    def start(self, record: bool = False):
+    def start(self, record: bool = False, mischer=None):
         try:
             self.stop()
             self.record = record
             if self._pa is None:
                 self._pa = pyaudio.PyAudio()
-            self.puffer = puffer = Audiopuffer(getattr(self, "reserve_ms", 0))
+            self.puffer = mischer.puffer[0] if mischer else Audiopuffer(getattr(self, "reserve_ms", 0))
+            puffer = mischer or self.puffer
 
             def ausgeben(eingang, anzahl, zeit, status):
                 # PortAudio ruft diese Funktion im eigenen Audiothread auf.
@@ -3239,7 +3241,7 @@ class DecodedAudioPlayer(QtCore.QObject):
             try:
                 self.aufnahme_sichern(ende=True)
             except Exception:
-                logger.exception("WAV-Abschluss fehlgeschlagen")
+                logger.exception("MP3-Abschluss fehlgeschlagen")
 
     def process(self, data: bytes):
         if not self._stream:
@@ -3356,6 +3358,8 @@ class WindowsLiveAudio(TetraAudioBackend):
         self._muted = True
         self.stoppsperre = threading.Lock()
         self.sprachkanal = None
+        self.fester_platz = False
+        self.ausgabemarker = deque()
         self.letzter_burst = None
         self.vollrahmen = self.teilrahmen = self.fremdrahmen = 0
         self.taktwerte = None
@@ -3409,11 +3413,14 @@ class WindowsLiveAudio(TetraAudioBackend):
             # Zwei fehlende Wiederholungen einschließlich Steuerrahmen tolerieren.
             abstand = nummer - self.letzter_burst if self.letzter_burst is not None else None
             wechsel = self.sprachkanal != (schlitz, nutzung)
-            if abstand is not None and (abstand <= 0 or (wechsel and abstand <= 12)):
+            if abstand is not None and (abstand <= 0 or (wechsel and not self.fester_platz and abstand <= 12)):
                 self.fremdrahmen += 1
                 return True
             neu = abstand is not None and (wechsel or abstand > 12)
             self.sprachkanal = (schlitz, nutzung)
+            if self.fester_platz:
+                # Der Windows-Codec liefert je Rahmen drei 20-ms-Blöcke.
+                self.ausgabemarker.extend([nutzung] * 3)
             # Ein doppelter Abstand kann auch durch den Steuerrahmen entstehen.
             if not wechsel:
                 self.doppelabstände += int(abstand == 8)
@@ -3471,6 +3478,8 @@ class TetraDecoder(QtCore.QObject):
     def __init__(self, ppm: int = 0, parent=None):
         super().__init__(parent)
         self.empfangsqualität = Empfangsqualität()
+        self.mischer = None
+        self.platzverlauf = None
         self.direktton = False
         self.direktpuffer = None
         self.audiomessung = Audiomessung()
@@ -3631,12 +3640,14 @@ class TetraDecoder(QtCore.QObject):
     def _run_windows_audio_pipeline(self, frequency: float):
         demod_script = _official_demod_script()
         gnuradio_python = _find_gnuradio_python()
-        backend = WindowsLiveAudio(
-            output_callback=self.meldung.emit,
-            audio_callback=self._pcm_weitergeben,
-            audio_mode=('safe' if self.audio_requested else 'off'),
-        )
-        backend.messung = self.audiomessung
+        modus = "safe" if self.audio_requested else "off"
+        if self.direktton:
+            backend = ZeitschlitzDecoder(WindowsLiveAudio, self.meldung.emit,
+                                         lambda: self.mischer, modus)
+            backend.verlauf = self.platzverlauf
+        else:
+            backend = WindowsLiveAudio(self.meldung.emit, self._pcm_weitergeben, modus)
+            backend.messung = self.audiomessung
         if not demod_script or not gnuradio_python or not backend.start():
             self.meldung.emit("Audioausgabe: Live-Backend konnte nicht gestartet werden.")
             return
@@ -3720,10 +3731,15 @@ class TetraDecoder(QtCore.QObject):
                     txt = line.strip()
                     if not txt or txt == "EOF":
                         continue
+                    if self.platzverlauf:
+                        self.platzverlauf.erfassen(txt)
                     if backend.rahmen(txt):
                         continue
                     self.empfangsqualität.erfassen(txt)
-                    if _tetra_line_indicates_encryption(txt):
+                    schutz = _tetra_line_indicates_encryption(txt)
+                    if isinstance(backend, ZeitschlitzDecoder) and backend.ressourcen(txt, schutz):
+                        continue
+                    if schutz:
                         gesperrt = True
                         backend.set_encrypted()
                         self.encrypted.emit()
@@ -4536,6 +4552,82 @@ class Kennungstabelle(QtWidgets.QTableWidget):
             kopf.setDefaultSectionSize(höhe)
 
 
+class ZeitschlitzDialog(QtWidgets.QDialog):
+    """Das Fragezeichen öffnet die Hilfe ohne zweiten Klick auf ein Feld."""
+
+    hilferuf = QtCore.pyqtSignal()
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.hilferuf.connect(self.hilfe_zeigen, QtCore.Qt.QueuedConnection)
+        self.setWindowFlag(QtCore.Qt.WindowContextHelpButtonHint, True)
+        self.hilfe = None
+        QtWidgets.QShortcut(QtGui.QKeySequence("F1"), self, activated=self.hilfe_zeigen)
+
+    def nativeEvent(self, art, nachricht):
+        if sys.platform == "win32" and bytes(art) == b"windows_generic_MSG":
+            from ctypes.wintypes import MSG
+            msg = MSG.from_address(int(nachricht))
+            # WM_SYSCOMMAND mit SC_CONTEXTHELP aus der Windows-Titelleiste.
+            if msg.message == 0x0112 and (msg.wParam & 0xFFF0) == 0xF180:
+                self.hilferuf.emit()
+                return True, 0
+        return super().nativeEvent(art, nachricht)
+
+    def event(self, ereignis):
+        if ereignis.type() == QtCore.QEvent.EnterWhatsThisMode:
+            self.hilferuf.emit()
+            return True
+        return super().event(ereignis)
+
+    def hilfe_zeigen(self):
+        if not self.isVisible():
+            return
+        if QtWidgets.QWhatsThis.inWhatsThisMode():
+            QtWidgets.QWhatsThis.leaveWhatsThisMode()
+        if self.hilfe is None:
+            self.hilfe = QtWidgets.QDialog(self)
+            self.hilfe.setWindowTitle(wort("Hilfe · Zeitschlitze", "Help · Time slots"))
+            self.hilfe.setWindowFlag(QtCore.Qt.WindowContextHelpButtonHint, False)
+            layout = QtWidgets.QVBoxLayout(self.hilfe)
+            text = QtWidgets.QTextBrowser()
+            layout.addWidget(text)
+            self.hilfe.resize(480, 400)
+            tasten = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
+            tasten.rejected.connect(self.hilfe.close)
+            layout.addWidget(tasten)
+            text.setHtml(wort(
+                "<b>Wiedergabe</b><br>Automatisch wählt einen aktiven, hörbaren Zeitschlitz. "
+                "TS 1 bis TS 4 legt einen einzelnen fest. „Alle mischen“ spielt mehrere gleichzeitig ab."
+                "<p><b>Priorität bei Automatik</b><br>Gib bevorzugte SSI mit Komma getrennt ein, "
+                "zum Beispiel 123, 456. Die erste hat Vorrang, wenn sie zugeordnet werden kann.</p>"
+                "<p><b>Anzeigen</b><br>► markiert die Auswahl für die Wiedergabe. Der Balken zeigt "
+                "den Eingangspegel. Ein Strich bedeutet keine aktuelle Sprache. Gesperrte "
+                "Zeitschlitze werden weder wiedergegeben noch aufgenommen.</p>"
+                "<p><b>Nutzung seit Programmstart</b><br>Volle Punkte markieren die letzten 0,8 Sekunden. "
+                "Verkehr bezeichnet Nutzrahmen, Sprache zusätzlich ausgegebenes Decoder-Audio. "
+                "Daten umfasst SDS und Status, Ruf die Rufsignalisierung, Netz die Synchronisation und "
+                "Systeminfos. Steuerung umfasst Ressourcenzuweisungen und Verwaltung. "
+                "Die Historie bleibt pro Frequenz bis zum Programmende erhalten.</p>"
+                "<b>Aufnahme</b><br>Bei aktiver Aufnahme erhält jeder freigegebene Zeitschlitz "
+                "eine eigene MP3 mit 100 % Eingangspegel. Auch „Stumm“ und 0 % ändern daran nichts.",
+                "<b>Playback</b><br>Automatic selects one active, audible slot. Select TS 1 to TS 4 "
+                "to listen to one slot or Mix all to hear several at once."
+                "<p><b>Automatic priority</b><br>Enter preferred SSIs separated by commas, "
+                "for example 123, 456. The first takes priority when it can be matched.</p>"
+                "<p><b>Indicators</b><br>► marks the playback selection. The bar shows input level. "
+                "A dash means no current voice activity. Blocked slots are neither played nor recorded.</p>"
+                "<p><b>Usage since launch</b><br>Solid dots mark the last 0.8 seconds. Traffic indicates "
+                "traffic frames, Voice also indicates decoded audio. Data includes SDS and status. "
+                "Call marks call signalling, Network sync and system information, Control resource "
+                "assignments and management. History is kept per frequency until exit.</p>"
+                "<b>Recording</b><br>Recording saves a separate MP3 for each permitted slot at "
+                "100% input level, even when muted or set to 0%."))
+        self.hilfe.show()
+        self.hilfe.raise_()
+        self.hilfe.activateWindow()
+
+
 class Schnellstart(QtWidgets.QWidget):
     def __init__(self, fenster):
         super().__init__(fenster)
@@ -4544,6 +4636,7 @@ class Schnellstart(QtWidgets.QWidget):
         self.prüfung = self.suche = self.dekoder = None
         self.spieler = DecodedAudioPlayer(self)
         self.kanalmessung = Audiomessung()
+        self.mischer = None
         self.auto_mp3 = None
         self.spieler.regeln = fenster.aufnahmeoptionen
         self.spieler.reserve_ms = 80 if self.spieler.BLOCK_MS == 40 else 0
@@ -4618,8 +4711,8 @@ class Schnellstart(QtWidgets.QWidget):
         self.diagramm = self.kanaldaten = self.spektrumzeit = None
         self.aufnahme = QtWidgets.QPushButton()
         self.aufnahme.setCheckable(True)
-        self.aufnahme.setStyleSheet("QPushButton:checked {background:#ad253c;color:white;border:1px solid #ad253c;font-weight:600;}")
-        self.aufnahme.setToolTip("Aufnahme starten oder abschließen. MP3 wird nach dem Abschluss erstellt.")
+        self.aufnahme.setStyleSheet("QPushButton {font-weight:600;} QPushButton:checked {background:#ad253c;color:white;border:1px solid #ad253c;}")
+        self.aufnahme.setToolTip("MP3-Aufnahme aller freigegebenen Zeitschlitze mit unverändertem Pegel.")
         self.aufnahme.toggled.connect(self._aufnahme_schalten)
         self.auto_status = QtWidgets.QLabel()
         self.auto_status.hide()
@@ -4715,6 +4808,12 @@ class Schnellstart(QtWidgets.QWidget):
         self.lautstärkewert.setMinimumWidth(self.lautstärkewert.fontMetrics().horizontalAdvance("100 %") + 12)
         self.stummschalter.toggled.connect(self._lautsprecher)
         self.lautstärke.valueChanged.connect(self._lautsprecher)
+        self.platzverläufe = {}
+        self.platzverlauf = Platzverlauf()
+        self.platzdialog = None
+        self.platztaste = QtWidgets.QPushButton("TS 1–4")
+        self.platztaste.clicked.connect(self._platzdialog)
+        tonleiste.addWidget(self.platztaste)
         tonleiste.addWidget(self.stummschalter)
         tonleiste.addWidget(self.lautstärke)
         tonleiste.addWidget(self.lautstärkewert)
@@ -4881,6 +4980,14 @@ class Schnellstart(QtWidgets.QWidget):
             feld.setToolTip(direkttext(text))
         self.sds_fenster.übersetzen()
         self._lautsprecher()
+        self.platztaste.setToolTip(wort("Zeitschlitze und Prioritäten", "Time slots and priorities"))
+        if self.platzdialog:
+            sichtbar = self.platzdialog.isVisible()
+            self.platzdialog.close()
+            self.platzdialog.deleteLater()
+            self.platzdialog = None
+            if sichtbar:
+                self._platzdialog()
         self.tabellensuche.setPlaceholderText(wort("Tabelle filtern", "Filter table"))
         self._aufnahme_text()
         self.instrumente.update()
@@ -5365,6 +5472,8 @@ class Schnellstart(QtWidgets.QWidget):
         _direkt_setzen(self.status, "Empfang · " + self.sendertext + (
             " · Einzelfrequenz" if self.einzeln else f" · {len(self.bestätigt)} Kanäle · Wechsel nach 30 Sekunden"))
         d = self.dekoder = TetraDecoder(ppm=self.ppm, parent=self)
+        self._platzfrequenz(self.hz)
+        d.platzverlauf = self.platzverlauf
         d.device_id = self.index
         d.gain = self.gain
         d.tune_frequency_hz = eintrag.get("probe_frequency_hz", self.hz)
@@ -5495,6 +5604,146 @@ class Schnellstart(QtWidgets.QWidget):
             if live:
                 self.aktuell[art] = wert, time.monotonic()
 
+    def _platzdialog(self):
+        if self.platzdialog:
+            self.platzdialog.show()
+            self.platzdialog.raise_()
+            return
+        d = self.platzdialog = ZeitschlitzDialog(self)
+        d.setWindowTitle(wort("Zeitschlitze und Prioritäten", "Time slots and priorities"))
+        g = QtWidgets.QGridLayout(d)
+        g.addWidget(QtWidgets.QLabel(wort("Wiedergabe", "Playback")), 0, 0, 1, 2)
+        self.platzwahl = QtWidgets.QComboBox()
+        self.platzwahl.addItems([wort("Automatisch", "Automatic"), "TS 1", "TS 2", "TS 3", "TS 4",
+                                 wort("Alle mischen", "Mix all")])
+        wahl, pegel, stumm, kennungen = self._platzprofil()
+        self.platzwahl.setCurrentIndex(wahl)
+        g.addWidget(self.platzwahl, 0, 2, 1, 4)
+        self.vorrang = QtWidgets.QLineEdit(kennungen)
+        self.vorrang.setPlaceholderText(wort("SSI in Reihenfolge, mit Komma trennen",
+                                              "SSI in priority order, comma separated"))
+        self.vorrang.setMaxLength(256)
+        g.addWidget(QtWidgets.QLabel(wort("Priorität bei Automatik", "Automatic priority")), 1, 0, 1, 2)
+        g.addWidget(self.vorrang, 1, 2, 1, 4)
+        self.historientitel = QtWidgets.QLabel()
+        self.historientitel.setStyleSheet("font-weight: 600")
+        g.addWidget(self.historientitel, 6, 0, 1, 6)
+        self.historie = []
+        self.platzfelder = []
+        for i in range(4):
+            status = QtWidgets.QLabel()
+            status.setMinimumWidth(195)
+            balken = QtWidgets.QProgressBar()
+            balken.setRange(0, 100)
+            balken.setTextVisible(False)
+            balken.setFixedWidth(85)
+            taste = QtWidgets.QCheckBox(wort("Stumm", "Mute"))
+            taste.setChecked(stumm[i])
+            laut = QtWidgets.QSlider(QtCore.Qt.Horizontal)
+            laut.setRange(0, 100)
+            laut.setValue(pegel[i])
+            laut.setMinimumWidth(115)
+            laut.setAccessibleName(f"TS {i+1} " + wort("Lautstärke", "Volume"))
+            wert = QtWidgets.QLabel(f"{pegel[i]} %")
+            self.platzfelder.append((status, balken, taste, laut, wert))
+            zeile = QtWidgets.QLabel()
+            zeile.setTextFormat(QtCore.Qt.RichText)
+            self.historie.append(zeile)
+            g.addWidget(QtWidgets.QLabel(f"TS {i+1}"), 7+i, 0)
+            g.addWidget(zeile, 7+i, 1, 1, 5)
+            for j, feld in enumerate((QtWidgets.QLabel(f"TS {i+1}"), status, balken, taste, laut, wert)):
+                g.addWidget(feld, i+2, j)
+            laut.valueChanged.connect(self._platzwerte)
+            taste.toggled.connect(self._platzwerte)
+        self.platzwahl.currentIndexChanged.connect(self._platzwerte)
+        self.vorrang.textChanged.connect(self._platzwerte)
+        hinweis = QtWidgets.QLabel(wort(
+            "Die Auswahl gilt nur für die Wiedergabe. Bei aktiver Aufnahme wird jeder freigegebene Zeitschlitz separat mit 100 % Eingangspegel als MP3 gespeichert, auch wenn er stumm ist.",
+            "Selection affects playback only. Recording saves each permitted slot to a separate MP3 at 100% input level, even when muted."))
+        hinweis.setWordWrap(True)
+        legende = QtWidgets.QLabel(wort(
+            "● Jetzt aktiv (0,8 s)     ○ Früher aktiv     ► Zur Wiedergabe ausgewählt",
+            "● Active now (0.8 s)     ○ Previously active     ► Selected for playback"))
+        g.addWidget(legende, 11, 0, 1, 6)
+        g.addWidget(hinweis, 12, 0, 1, 6)
+        self._platzstatus()
+        d.show()
+
+    def _platzprofil(self):
+        profil = self.fenster.config.get("zeitschlitze")
+        if not isinstance(profil, dict):
+            profil = {}
+        def liste(name, standard, gültig):
+            werte = profil.get(name)
+            if isinstance(werte, list) and len(werte) == 4 and all(map(gültig, werte)):
+                return werte
+            return [standard] * 4
+        wahl = profil.get("wahl")
+        return (wahl if type(wahl) is int and 0 <= wahl <= 5 else 0,
+                liste("pegel", 100, lambda x: type(x) is int and 0 <= x <= 100),
+                liste("stumm", False, lambda x: type(x) is bool),
+                str(profil.get("priorität", ""))[:256])
+
+    def _platzwerte(self, *_):
+        for _, _, _, laut, wert in self.platzfelder:
+            wert.setText(f"{laut.value()} %")
+        self.fenster.config["zeitschlitze"] = {
+            "wahl": self.platzwahl.currentIndex(), "priorität": self.vorrang.text(),
+            "pegel": [z[3].value() for z in self.platzfelder],
+            "stumm": [z[2].isChecked() for z in self.platzfelder]}
+        self._mischung()
+
+    def _mischung(self):
+        if self.mischer:
+            wahl, pegel, stumm, text = self._platzprofil()
+            self.mischer.wahl = wahl
+            self.mischer.regler = tuple(0 if s else p for p, s in zip(pegel, stumm))
+            self.mischer.priorität = tuple(dict.fromkeys(int(k) for k in re.split(r"[,;\s]+", text)
+                                            if re.fullmatch(r"[0-9]{1,8}", k) and 0 < int(k) < 16777215))
+
+    def _platzfrequenz(self, hz):
+        self.platzverlauf = self.platzverläufe.setdefault(hz, Platzverlauf())
+        self.platzverlauf.neuer_empfang()
+
+    def _platzstand(self):
+        return self.platzverlauf.stand(time.monotonic(), self.aktiv and self.dekoder is not None)
+
+    def _platzstatus(self):
+        if not self.platzdialog:
+            return
+        m = self.mischer
+        backend = getattr(self.dekoder, "_live_audio_backend", None)
+        sperren = getattr(backend, "gesperrt", [False] * 4)
+        frequenz = getattr(self, "hz", 0)
+        titel = wort("Nutzung seit Programmstart", "Usage since launch")
+        if frequenz:
+            titel += " · " + self.frequenz.locale().toString(frequenz/1e6, "f", 4) + " MHz"
+        self.historientitel.setText(titel)
+        for i, (bisher, live) in enumerate(self._platzstand()):
+            felder = []
+            for art, daten in NUTZUNG.items():
+                if art not in bisher:
+                    continue
+                farbe = daten[3 if self.fenster.dunkel else 2]
+                name = nutzungsname(art)
+                inhalt = f"<b>● {name}</b>" if art in live else f"○ {name}"
+                felder.append(f'<span style="color:{farbe}">{inhalt}</span>')
+            self.historie[i].setText(" &nbsp; ".join(felder) or wort("Noch keine Aktivität", "No activity yet"))
+        for i, (status, balken, *_) in enumerate(self.platzfelder):
+            text = "—"
+            if sperren[i] or (m and m.gesperrt[i]):
+                text = wort("Verschlüsselung · gesperrt", "Encryption · blocked")
+            elif m and time.monotonic() - m.zeiten[i] < .8:
+                text = wort("Sprache", "Voice")
+                if m.kennungen[i]:
+                    text += f" · SSI {m.kennungen[i]}"
+                if i in m.aktiv:
+                    text = "► " + text
+                if m.dateien and m.dateien[i].aufnahme:
+                    text += " · MP3"
+            status.setText(text)
+            balken.setValue(round(m.pegel[i] * 100 / 32768) if m else 0)
+
     def _lautsprecher(self, *_):
         stumm = self.stummschalter.isChecked()
         wert = self.lautstärke.value()
@@ -5510,6 +5759,23 @@ class Schnellstart(QtWidgets.QWidget):
 
     def _automatische_aufnahme(self, ende=False):
         dekoder = self.dekoder
+        if self.mischer:
+            if ende:
+                if dekoder is not None:
+                    dekoder.mischer = None
+                alt, self.mischer = self.mischer, None
+                alt.beenden()
+                return
+            modus = "manuell" if self.aufnahme.isChecked() else (
+                "auto" if self.spieler.regeln.get("auto_mp3") is True else "")
+            try:
+                self.mischer.aufnehmen(modus, self.spieler.regeln)
+            except OSError as fehler:
+                self.spieler.regeln["auto_mp3"] = False
+                self.mischer.beenden()
+                self.aufnahme.setChecked(False)
+                self.fenster.statusBar().showMessage(str(fehler), 15000)
+            return
         erlaubt = (not ende and self.spieler.regeln.get("auto_mp3") is True
                    and not self.aufnahme.isChecked() and not self.auswahl
                    and dekoder is not None and dekoder.direktpuffer is self.spieler.puffer
@@ -5532,6 +5798,10 @@ class Schnellstart(QtWidgets.QWidget):
                 self.auto_mp3 = None
 
     def _aufnahme_schalten(self, aktiv):
+        if self.mischer:
+            self._automatische_aufnahme()
+            self._aufnahme_text()
+            return
         self._automatische_aufnahme(ende=aktiv)
         try:
             if aktiv and self.spieler._stream and not self.auswahl:
@@ -5567,22 +5837,32 @@ class Schnellstart(QtWidgets.QWidget):
     def _aufnahme_text(self):
         aktiv = self.aufnahme.isChecked()
         aufnahme = self.spieler._wav
-        regeln = getattr(aufnahme, "regeln", self.spieler.regeln)
-        formatname = "WAV + MP3" if regeln.get("mp3") and ffmpeg_pfad() else "WAV"
-        if aktiv and aufnahme and getattr(aufnahme, "datei", None):
-            sekunden = int(aufnahme.datei.getnframes() / aufnahme.rate)
+        spuren = [a.aufnahme for a in self.mischer.dateien if a.aufnahme] if self.mischer else []
+        if spuren:
+            aufnahme = max(spuren, key=lambda a: a.anzahl)
+        formatname = "MP3"
+        if aktiv and aufnahme:
+            sekunden = int(aufnahme.anzahl / aufnahme.rate)
             text = f"●  {formatname}  {sekunden//60:02d}:{sekunden%60:02d}"
         elif aktiv:
             text = "●  " + wort("Wartet", "Waiting") + " · " + formatname
         else:
             text = "○  " + wort("Aufnehmen", "Record") + " · " + formatname
         self.auto_status.setVisible(not aktiv and self.spieler.regeln.get("auto_mp3") is True)
-        läuft = self.auto_mp3 and self.auto_mp3.aufnahme
+        läuft = spuren or (self.auto_mp3 and self.auto_mp3.aufnahme)
         self.auto_status.setText(("●" if läuft else "○") + " Auto-MP3")
         self.auto_status.setToolTip(wort("Automatik unter „Aufnahmen“ ändern",
                                          "Change automatic recording under Recordings"))
         if self.aufnahme.text() != text:
             self.aufnahme.setText(text)
+        # Auch vor dem ersten Zeichnen genügend Platz für die aktive Schrift reservieren.
+        schrift = QtGui.QFont(self.aufnahme.font())
+        schrift.setBold(True)
+        metrik = QtGui.QFontMetrics(schrift)
+        breite = max(metrik.horizontalAdvance(s) for s in (
+            text, "●  MP3  88:88", "●  " + wort("Wartet", "Waiting") + " · MP3",
+            "○  " + wort("Aufnehmen", "Record") + " · MP3"))
+        self.aufnahme.setMinimumWidth(breite + 28)
 
     def _tabellensuche(self, *_):
         begriff = self.tabellensuche.text().strip().casefold()
@@ -5792,10 +6072,13 @@ class Schnellstart(QtWidgets.QWidget):
         return zeilen
 
     def _ton_starten(self, dekoder):
-        if not self.spieler.start(record=False):
+        mischer = Vierkanalton(self.spieler.reserve_ms) if _windows_live_ordner() else None
+        if not self.spieler.start(record=False, mischer=mischer):
             dekoder.direktton = False
             self.tonstatus = "Audioausgang nicht verfügbar"
             return
+        self.mischer = dekoder.mischer = mischer
+        self._mischung()
         dekoder.direktpuffer = self.spieler.puffer
         self._aufnahme_schalten(self.aufnahme.isChecked())
         self.tonbytes = self.maximum = 0
@@ -5871,16 +6154,31 @@ class Schnellstart(QtWidgets.QWidget):
                 except OSError as fehler:
                     self.aufnahme.setChecked(False)
                     self.fenster.statusBar().showMessage(str(fehler), 10000)
-            menge, zeit, spitze, maximum = self.spieler.puffer.pegel()
+            if self.mischer:
+                m = self.mischer
+                werte = [p.pegel() for p in m.puffer]
+                m.pegel = [w[2] for w in werte]
+                menge = sum(w[0] for w in werte)
+                zeit = max((w[1] for w in werte if w[1] is not None), default=None)
+                spitze = max(m.pegel)
+                maximum = max(w[3] for w in werte)
+                index = m.aktiv[0] if m.aktiv else max(range(4), key=m.zeiten.__getitem__)
+                self.spieler.puffer = m.puffer[index]
+                empf = getattr(self.dekoder, "_live_audio_backend", None)
+                if isinstance(empf, ZeitschlitzDecoder):
+                    self.kanalmessung = empf.kanäle[index].messung
+            else:
+                menge, zeit, spitze, maximum = self.spieler.puffer.pegel()
             if zeit is not None and menge != self.tonbytes:
                 self.tonbytes, self.tonzeit, self.maximum = menge, zeit, maximum
                 self.letzter_ton = time.strftime("%H:%M:%S", time.localtime(time.time() - (jetzt - zeit)))
                 art = "Audio" if spitze else "Digitale Stille"
                 self.tontext = f"{art} · {self.letzter_ton} · 8 kHz mono · Spitze {spitze / 32768:.1%}"
                 self.tonstatus = "Warte auf weitere Audiodaten"
+        self._platzstatus()
         decoder = self.dekoder if self.aktiv else None
         self.instrumente.messen(jetzt, getattr(decoder, "empfangsqualität", None),
-                                getattr(decoder, "_live_audio_backend", None), spitze)
+                                getattr(decoder, "_live_audio_backend", None), spitze, self._platzstand())
         self._aufnahme_text()
         if not self.geändert:
             self._aktivität(jetzt)
@@ -5889,7 +6187,7 @@ class Schnellstart(QtWidgets.QWidget):
         _direkt_setzen(self.sprecher, self.rufanzeige.text())
         if self.spieler._stream and self.tonbytes:
             qualität, ausgegeben = self.spieler.puffer.anzeige()
-            _direkt_setzen(self.tonqualität, qualität)
+            _direkt_setzen(self.tonqualität, (f"TS {index+1} · " if self.mischer else "") + qualität)
             _direkt_setzen(self.bilanz, f"Ausgegeben {ausgegeben/16000:.2f} s   ·   Maximalpegel {self.maximum/32768:.1%}   ·   Zuletzt {self.letzter_ton}")
         elif not self.spieler._stream:
             _direkt_setzen(self.tonqualität, f"Audio bereit · Vorpuffer {Audiopuffer.START_MS + self.spieler.reserve_ms} ms · {DecodedAudioPlayer.BLOCK_MS} ms je Block" if not self.auswahl else "Audio stumm")
@@ -6699,8 +6997,8 @@ class MainWindow(QtWidgets.QMainWindow):
         _hinweis_setzen(self.play_audio_cb, "Aktiviert Audio aus der internen TETRA-Decoder-Kette.")
         self.play_audio_cb.setChecked(self.audio_mode_combo.currentData() != "off")
         audio_bar.addWidget(self.play_audio_cb)
-        self.record_audio_cb = QtWidgets.QCheckBox("WAV speichern")
-        _hinweis_setzen(self.record_audio_cb, "Schreibt nur dann WAV-Dateien, wenn dieser Haken bewusst gesetzt ist.")
+        self.record_audio_cb = QtWidgets.QCheckBox("MP3 speichern")
+        _hinweis_setzen(self.record_audio_cb, "Schreibt nur dann MP3-Dateien, wenn dieser Haken bewusst gesetzt ist.")
         self.record_audio_cb.setChecked(bool(self.config.get("record_audio", False)))
         audio_bar.addWidget(self.record_audio_cb)
         audio_bar.addStretch()
@@ -7534,7 +7832,7 @@ class MainWindow(QtWidgets.QMainWindow):
         dialog.setWindowTitle(anzeigetext("Aufnahmen"))
         formular = QtWidgets.QFormLayout(dialog)
         felder = {}
-        for k, titel in (("stille", "Digitale Stille verwerfen"), ("mp3", "MP3 zusätzlich erstellen"),
+        for k, titel in (("stille", "Digitale Stille verwerfen"),
                          ("auto_mp3", "Auto-MP3 bei unverschlüsselter Sprache (Direktempfang)")):
             feld = QtWidgets.QCheckBox(anzeigetext(titel))
             feld.setChecked(self.aufnahmeoptionen.get(k, False))
@@ -7543,8 +7841,6 @@ class MainWindow(QtWidgets.QMainWindow):
         if not ffmpeg_pfad():
             felder["auto_mp3"].setChecked(False)
             felder["auto_mp3"].setEnabled(False)
-            felder["mp3"].setChecked(False)
-            felder["mp3"].setEnabled(False)
             formular.addRow(QtWidgets.QLabel(anzeigetext("FFmpeg fehlt")))
         for k, titel, maximum in (("mindestdauer", "Mindestdauer (s)", 3600),
                                    ("tage", "Höchstalter (Tage)", 36500),
@@ -7580,6 +7876,23 @@ class MainWindow(QtWidgets.QMainWindow):
         if direkt:
             if self.schnell.dekoder is not None:
                 empfänger = self.schnell.dekoder._live_audio_backend
+                if isinstance(empfänger, ZeitschlitzDecoder):
+                    for i, kanal in enumerate(empfänger.kanäle):
+                        zeilen.append(f"TS {i+1} · " + direkttext("Sprache · Vollrahmen / Teilrahmen / ausgelassen")
+                                      + f" · {kanal.vollrahmen} / {kanal.teilrahmen} / {kanal.fremdrahmen}"
+                                      + f" · Δ8/12 {kanal.doppelabstände}/{kanal.dreifachabstände}")
+                        if self.schnell.mischer:
+                            zeilen.append(direkttext(self.schnell.mischer.puffer[i].anzeige()[0]))
+                    if empfänger.taktwerte:
+                        zeilen.append(direkttext("350 Zeitschlitze · erkannt / verpasst / korrigiert / neu synchronisiert")
+                                      + " · " + " / ".join(map(str, empfänger.taktwerte)))
+                    if empfänger.taktverlauf:
+                        zeilen.append(wort(
+                            "Sync-Verlauf · Ende · Treffer / Lücken / Korrekturen / Neustarts · neue Aussetzer TS 1–4",
+                            "Sync history · end · hits / misses / corrections / restarts · new dropouts TS 1–4"))
+                        for zeit, werte, aussetzer in empfänger.taktverlauf:
+                            zeilen.append(zeit + " · " + " / ".join(map(str, werte)) + " · "
+                                          + (" / ".join(map(str, aussetzer)) if aussetzer else "—"))
                 if isinstance(empfänger, WindowsLiveAudio):
                     zeilen.append(direkttext("Sprache · Vollrahmen / Teilrahmen / ausgelassen") +
                                   f" · {empfänger.vollrahmen} / {empfänger.teilrahmen} / {empfänger.fremdrahmen}")

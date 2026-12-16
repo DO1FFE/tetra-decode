@@ -8,6 +8,21 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 from übersetzungen import aktuelle_sprache
 
 
+# Reihenfolge bestimmt die Hauptfarbe bei gleichzeitigen Meldungen.
+NUTZUNG = {
+    "sprache": ("Sprache", "Voice", "#00765f", "#62e2bc"),
+    "daten": ("Daten", "Data", "#155dab", "#79bdff"),
+    "ruf": ("Ruf", "Call", "#7942ae", "#d0a6ff"),
+    "verkehr": ("Verkehr", "Traffic", "#966000", "#ffcb68"),
+    "steuerung": ("Steuerung", "Control", "#a13e51", "#ffa5b4"),
+    "netz": ("Netz", "Network", "#006e80", "#65d9eb"),
+}
+
+
+def nutzungsname(art):
+    return wort(*NUTZUNG[art][:2])
+
+
 def wort(deutsch, englisch):
     return englisch if aktuelle_sprache() == "en" else deutsch
 
@@ -48,6 +63,7 @@ class Empfangsleiste(QtWidgets.QWidget):
         self.stufe = None
         self.takt = None
         self.plätze = (False,) * 4
+        self.nutzung = None
         self.spitze = 0
         self.update()
 
@@ -55,7 +71,8 @@ class Empfangsleiste(QtWidgets.QWidget):
         self.kompakt = kompakt
         self.setFixedHeight(self.fontMetrics().height() * (2 if kompakt else 3) + 10)
 
-    def messen(self, jetzt, qualität, backend, spitze):
+    def messen(self, jetzt, qualität, backend, spitze, nutzung=None):
+        self.nutzung = nutzung
         self.jetzt = jetzt
         self.spitze = min(1, max(0, spitze / 32768))
         self.stufe = None
@@ -71,8 +88,8 @@ class Empfangsleiste(QtWidgets.QWidget):
         self.takt = getattr(backend, "taktwerte", None) if jetzt - getattr(backend, "taktzeit", -100) < 8 else None
         self.plätze = tuple(jetzt - t < 0.8 for t in getattr(backend, "platzzeiten", [-100]*4))
         self.setToolTip(wort(
-            "SNR der letzten 60 Sekunden (0–30 dB). Richtwerte für gut ab 17 dB und bis 16 % EVM, mittel ab 12 dB und bis 25 %. Sync zeigt erkannte Zeitschlitze im letzten Messfenster. 1–4 zeigen erkannte Sprachrahmen der letzten 0,8 Sekunden. Grau bedeutet keine beobachtete Sprache.",
-            "SNR over 60 seconds (0–30 dB). Good from 17 dB up to 16% EVM, fair from 12 dB up to 25%. Sync shows detected slots in the last window. Slots 1–4 light up for voice frames received in the last 0.8 seconds. Grey means no voice observed."))
+            "SNR der letzten 60 Sekunden (0–30 dB). Richtwerte für gut ab 17 dB und bis 16 % EVM, mittel ab 12 dB und bis 25 %. Sync zeigt erkannte Zeitschlitze im letzten Messfenster. Farbige Striche zeigen die bisherige Nutzung seit Programmstart. Ausgefüllte Felder markieren die letzten 0,8 Sekunden. Details unter TS 1–4.",
+            "SNR over 60 seconds (0–30 dB). Good from 17 dB up to 16% EVM, fair from 12 dB up to 25%. Sync shows detected slots in the last window. Slots Colored bars show usage since launch. Filled slots indicate the last 0.8 seconds. See TS 1–4 for details."))
         self.update()
 
     def paintEvent(self, ereignis):
@@ -130,12 +147,26 @@ class Empfangsleiste(QtWidgets.QWidget):
             farbe = rot if neu or not ok else grün if fehlt <= 3 else gelb
         schrift(x, 3, y-x, "Sync", grau)
         schrift(x, h-z-6, y-x, sync, farbe, True)
-        schrift(y, 3, a-y, wort("Sprache · Zeitschlitze","Voice · slots"), grau)
+        schrift(y, 3, a-y, wort("Zeitschlitze", "Time slots"), grau)
         b = (a-y-16)//4
         for i, aktiv in enumerate(self.plätze):
             links = y+8+i*b
-            kasten(links, h-z-6, b-3, z+2, blau if aktiv else rand)
-            schrift(links, h-z-6, b-3, str(i+1), grund if aktiv else text, True)
+            farbe = blau
+            if self.nutzung:
+                bisher, live = self.nutzung[i]
+                aktiv = bool(live)
+                for art in NUTZUNG:
+                    if art in live:
+                        farbe = f(NUTZUNG[art][3 if self.dunkel else 2])
+                        break
+                arten = [art for art in NUTZUNG if art in bisher]
+                for j, art in enumerate(arten):
+                    breite = (b-5)//len(arten)
+                    p.fillRect(links+1+j*breite, h-3, breite-1, 3,
+                               f(NUTZUNG[art][3 if self.dunkel else 2]))
+            kasten(links, h-z-6, b-3, z+2, farbe if aktiv else rand)
+            schrift(links, h-z-6, b-3, ("● " if aktiv else "") + str(i+1),
+                    grund if aktiv else text, True)
         schrift(a, 3, ende-a, f"Audio · {self.spitze:.0%}", text)
         b = max(1, (ende-a-20)//18)
         for i in range(18):

@@ -10,20 +10,20 @@ import shutil
 import subprocess
 import threading
 import time
-import wave
+import queue
 
 _protokoll = logging.getLogger("tetra.aufnahmeverwaltung")
 _arbeit = ThreadPoolExecutor(max_workers=1, thread_name_prefix="Aufnahme")
 _meldungen = deque(maxlen=150)
 _sperre = threading.Lock()
-_name = re.compile(r"(?:rec|voice)_TD_\d{8}_\d{6}_\d{6}\.(?:wav|mp3)")
+_name = re.compile(r"(?:rec|voice(?:_TS[1-4])?)_TD_\d{8}_\d{6}_\d{6}\.(?:wav|mp3)")
 
 
 def geprüfte_regeln(daten):
     """Ungültige Profilwerte dürfen keine Löschung aktivieren."""
     if not isinstance(daten, dict):
         return {}
-    regeln = {k: daten.get(k) is True for k in ("stille", "mp3", "auto_mp3")}
+    regeln = {k: daten.get(k) is True for k in ("stille", "auto_mp3")}
     for k, maximum in (("tage", 36500), ("mb", 1000000), ("mindestdauer", 3600)):
         wert = daten.get(k)
         regeln[k] = wert if type(wert) is int and 0 <= wert <= maximum else 0
@@ -72,75 +72,90 @@ def ffmpeg_pfad():
     return shutil.which("ffmpeg")
 
 
-def exportieren(pfad):
-    programm = ffmpeg_pfad()
-    if not programm:
-        raise OSError("FFmpeg fehlt")
-    ziel = pfad.with_suffix(".mp3")
-    zwischen = pfad.with_suffix(".teil.mp3")
-    try:
-        subprocess.run([programm, "-nostdin", "-loglevel", "error", "-n", "-i", str(pfad),
-                        "-codec:a", "libmp3lame", "-q:a", "4", str(zwischen)],
-                       check=True, timeout=600, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        if not zwischen.stat().st_size or ziel.exists():
-            raise OSError("MP3-Ausgabe leer oder Ziel belegt")
-        zwischen.rename(ziel)
-        melden("MP3 · " + ziel.name)
-    finally:
-        zwischen.unlink(missing_ok=True)
-
-
 class Aufnahme:
-    def __init__(self, ordner, art, rate, regeln, *, nur_mp3=False):
-        self.nur_mp3 = nur_mp3
+    """PCM über eine Pipe direkt kodieren. Kein Dateizugriff im Audiothread."""
+
+    def __init__(self, ordner, art, rate, regeln):
+        self.programm = ffmpeg_pfad()
+        if not self.programm:
+            raise OSError("FFmpeg fehlt")
         self.regeln = geprüfte_regeln(regeln)
         self.rate = rate
         self.signal = False
-        self.ziel = Path(ordner) / datetime.now().strftime(art + "_TD_%Y%m%d_%H%M%S_%f.wav")
-        self.roh = self.ziel.with_suffix(".wav.teil")
-        self.datei = wave.open(str(self.roh), "wb")
-        self.datei.setparams((1, 2, rate, 0, "NONE", "NONE"))
+        self.anzahl = 0
+        self.ziel = Path(ordner) / datetime.now().strftime(art + "_TD_%Y%m%d_%H%M%S_%f.mp3")
+        self.roh = self.ziel.with_suffix(".teil.mp3")
+        self.wartend = queue.Queue(maxsize=256)
+        self.ende = threading.Event()
+        self.fehler = None
+        self.faden = threading.Thread(target=self._kodieren, daemon=True, name="MP3-" + art)
+        self.faden.start()
 
     def writeframes(self, daten):
-        self.datei.writeframes(daten)
-        if not self.signal:
-            self.signal = bool(daten.strip(b"\0"))
+        if self.fehler or self.ende.is_set():
+            raise OSError(self.fehler or "MP3-Aufnahme beendet")
+        if not daten:
+            return
+        try:
+            self.wartend.put_nowait(bytes(daten))
+        except queue.Full:
+            self.fehler = "MP3-Puffer voll"
+            self.close()
+            raise OSError(self.fehler)
+        self.anzahl += len(daten) // 2
+        self.signal = self.signal or bool(daten.strip(b"\0"))
+
+    def _kodieren(self):
+        try:
+            with subprocess.Popen([self.programm, "-nostdin", "-loglevel", "error", "-n",
+                    "-f", "s16le", "-ar", str(self.rate), "-ac", "1", "-i", "pipe:0",
+                    "-codec:a", "libmp3lame", "-q:a", "4", str(self.roh)],
+                    stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as prozess:
+                while not self.ende.is_set() or not self.wartend.empty():
+                    try:
+                        daten = self.wartend.get(timeout=.1)
+                    except queue.Empty:
+                        continue
+                    prozess.stdin.write(daten)
+                prozess.stdin.close()
+                if prozess.wait():
+                    raise OSError("FFmpeg konnte MP3 nicht schreiben")
+        except OSError as fehler:
+            self.fehler = str(fehler)
+            melden(f"Fehler · {self.ziel.name} · {fehler}")
 
     def close(self):
-        if self.datei is None:
+        if self.ende.is_set():
             return
-        dauer = self.datei.getnframes() / self.rate
-        self.datei.close()
-        self.datei = None
-        return _arbeit.submit(self._abschließen, dauer)
+        self.ende.set()
+        return _arbeit.submit(self._abschließen)
 
-    def _abschließen(self, dauer):
+    def _abschließen(self):
+        self.faden.join()
         try:
+            dauer = self.anzahl / self.rate
             r = self.regeln
-            if (r.get("stille") and not self.signal) or dauer < r.get("mindestdauer", 0):
-                self.roh.unlink()
-                melden(f"Verworfen · {self.ziel.name} · {dauer:.2f} s")
+            if (self.fehler or not self.anzahl or (r.get("stille") and not self.signal)
+                    or dauer < r.get("mindestdauer", 0)):
+                self.roh.unlink(missing_ok=True)
                 return
+            if not self.roh.stat().st_size or self.ziel.exists():
+                raise OSError("MP3-Ausgabe leer oder Ziel belegt")
             self.roh.rename(self.ziel)
-            melden(f"WAV · {self.ziel.name} · {dauer:.2f} s")
-            if r.get("mp3"):
-                exportieren(self.ziel)
-                if self.nur_mp3:
-                    self.ziel.unlink()
-            begrenzen(self.ziel.parent, r.get("tage", 0), r.get("mb", 0),
-                      (self.ziel, self.ziel.with_suffix(".mp3")))
-        except (OSError, subprocess.SubprocessError) as fehler:
+            melden(f"MP3 · {self.ziel.name} · {dauer:.2f} s")
+            begrenzen(self.ziel.parent, r.get("tage", 0), r.get("mb", 0), (self.ziel,))
+        except OSError as fehler:
             melden(f"Fehler · {self.ziel.name} · {fehler}")
-            _protokoll.exception("Aufnahme konnte nicht abgeschlossen werden")
 
 
 class Sprachaufnahme:
     """Ein Direktempfang. Nur der GUI-Takt schreibt auf die Platte."""
 
-    def __init__(self, ordner, regeln):
+    def __init__(self, ordner, regeln, art="voice"):
+        self.art = art
         self.ordner = Path(ordner)
-        self.regeln = dict(regeln, mp3=True, stille=True)
+        self.regeln = dict(regeln, stille=True)
         self.sperre = threading.Lock()
         self.offen = True
         self.blöcke = deque(maxlen=500)
@@ -176,10 +191,14 @@ class Sprachaufnahme:
                 if not block.strip(b"\0"):
                     continue
                 self.ordner.mkdir(parents=True, exist_ok=True)
-                self.aufnahme = Aufnahme(self.ordner, "voice", 8000, self.regeln, nur_mp3=True)
+                self.aufnahme = Aufnahme(self.ordner, self.art, 8000, self.regeln)
                 self.kanal = kanal
             self.zuletzt = zeit
-            self.aufnahme.writeframes(block)
+            try:
+                self.aufnahme.writeframes(block)
+            except OSError:
+                self._beenden()
+                raise
         if ende or (self.aufnahme and time.monotonic() - self.zuletzt >= 2):
             self._beenden()
 

@@ -22,7 +22,11 @@ Klicke zum Sortieren auf einen Spaltenkopf. **Tabelle filtern** durchsucht alle 
 
 **Kanalspektrum** öffnet ein eigenes Fenster mit Autopegel, Glättung und Wasserfall. Der GNU-Radio-Kanalfilter liefert 256 Messpunkte um die Empfangsfrequenz. Dafür muss der Stick den Kanal nicht verlassen. Ohne Messdaten bleibt das Diagramm leer. Ein Doppelklick oder die Übernahme eines Favoriten wechselt zur Einzelfrequenz und unterbricht einen laufenden Empfang kurz. Die Liste der Kennungen bleibt erhalten.
 
-Unter **Aufnahmen → Auto-MP3 bei unverschlüsselter Sprache (Direktempfang)** lässt sich die standardmäßig ausgeschaltete Automatik aktivieren. Sie benötigt FFmpeg und speichert freigegebene Sprachdaten in **TetraVoice** im Benutzerordner. Nach zwei Sekunden ohne Sprachdaten, bei Kanalwechsel oder Stopp endet die Datei. Bei erfolgreichem Export bleibt nur die MP3, bei Exportfehlern die WAV. Manuelle Aufnahmen haben Vorrang. Mindestdauer und Speichergrenzen gelten auch hier.
+Unter **Aufnahmen → Auto-MP3 bei unverschlüsselter Sprache (Direktempfang)** lässt sich die standardmäßig ausgeschaltete Automatik aktivieren. Sie benötigt FFmpeg und speichert freigegebene Sprachdaten in **TetraVoice** im Benutzerordner. Nach zwei Sekunden ohne Sprachdaten, bei Kanalwechsel oder Stopp endet die Datei. FFmpeg schreibt direkt in eine temporäre MP3-Datei. Es gibt keine WAV-Zwischendatei und bei Fehlern keine WAV-Ersatzaufnahme. Manuelle Aufnahmen haben Vorrang. Mindestdauer und Speichergrenzen gelten auch hier.
+
+**TS 1–4** öffnet im Windows-Direktempfang den Mischer für alle vier Zeitschlitze derselben Frequenz. Wähle Automatik, einen festen Zeitschlitz oder „Alle mischen“. Gib bevorzugte SSI durch Kommas getrennt ein, höchste Priorität zuerst. Nur explizite Zuordnungen zur Nutzungskennung aus den letzten zehn Sekunden zählen. Ohne Treffer bevorzugt die Automatik den laufenden hörbaren Kanal. Der Pfeil zeigt die Auswahl vor dem Hauptregler. Bei uneindeutigen Verschlüsselungshinweisen bleibt die gesamte Ausgabe vorsorglich gesperrt.
+
+Jeder freigegebene Sprachkanal erhält bei aktiver Aufnahme eine eigene MP3-Datei mit TS-Nummer. Wiedergabeauswahl, Stummschalter und alle Lautstärkeregler wirken ausschließlich auf den Lautsprecher. Die Aufzeichnung nutzt immer den unveränderten Decoderpegel (100 %), auch bei 0 % Wiedergabe.
 
 **Aufnehmen** schaltet die Aufnahme des freigegebenen Decoder-Audios ein und aus. Beim Empfangsstopp wird der Haken zurückgesetzt. **Aufnahmen** öffnet die gemeinsamen Dateiregeln einschließlich MP3. **Favoriten** nutzt dieselben Einträge wie der erweiterte Modus.
 
@@ -36,9 +40,9 @@ Unter **Erweitert → Spektrum** markiert ein Klick einen Messpunkt. Strg + Klic
 
 **Autopegel** passt die vertikale Skala und die Wasserfallfarben an. Ausschalten hält den Bereich fest. **Glätten** beeinflusst nur die Kurve. Der Wasserfall zeigt bis zu 90 Läufe, die neuesten oben. **Diagnose** zeigt Rohwertstatistik und jeweils bis zu 150 Mess- und Aufnahmeereignisse und kann sie als Text speichern.
 
-**Aufnahmen** legt die Regeln für künftig gestartete WAV-Aufnahmen fest. Mit **Aufnehmen** startest und beendest du die Aufnahme. Der rote Knopf zeigt das Format und die Dauer der aufgenommenen Audiodaten. „Wartet“ bedeutet, dass die Aufnahme vorgemerkt ist. Die MP3-Datei entsteht nach Abschluss der WAV-Aufnahme. Alle Filter und Grenzen sind zunächst aus. Digitale Stille bedeutet ausschließlich Nullwerte. Eine Mindestdauer verwirft auch kürzere Aufnahmen mit Ton. Der Windows-Offline-Installer enthält FFmpeg mit libmp3lame für zusätzliche MP3-Dateien.
+**Aufnahmen** legt die Regeln für künftig gestartete MP3-Aufnahmen fest. Mit **Aufnehmen** startest und beendest du die Aufnahme. Der rote Knopf zeigt das Format und die Dauer der aufgenommenen Audiodaten. „Wartet“ bedeutet, dass die Aufnahme vorgemerkt ist. Nach Abschluss wird die MP3-Datei umbenannt. Alle Filter und Grenzen sind zunächst aus. Digitale Stille bedeutet ausschließlich Nullwerte. Eine Mindestdauer verwirft auch kürzere Aufnahmen mit Ton. Der Windows-Offline-Installer enthält FFmpeg mit libmp3lame für die MP3-Aufnahme.
 
-Aktivierte Alters- und Speichergrenzen löschen nach Aufnahmeende ältere Dateien mit dem neuen Namensschema `voice_TD_` oder `rec_TD_` dauerhaft. WAV und MP3 zählen zusammen je Ordner. Die aktuelle Aufnahme bleibt auch bei Überschreitung erhalten. Frühere Dateinamen bleiben unberührt.
+Aktivierte Alters- und Speichergrenzen löschen nach Aufnahmeende ältere Dateien mit dem neuen Namensschema `voice_TS1_TD_` bis `voice_TS4_TD_`, `voice_TD_` oder `rec_TD_` dauerhaft. WAV und MP3 zählen zusammen je Ordner. Die aktuelle Aufnahme bleibt auch bei Überschreitung erhalten. Frühere Dateinamen bleiben unberührt.
 
 ## Sprache: Deutsch und Englisch
 
@@ -110,7 +114,7 @@ Details zum reproduzierbaren Windows-Build stehen in `WINDOWS_INSTALLER.md`.
 - **TETRA-Dekodierung** – `receiver1`, `demod_float` oder `float_to_bits` sowie `tetra-rx` dekodieren unverschlüsselte Kontrollkanäle. Die Ausgabe erscheint in einem eigenen Tab und kann per Regex gefiltert werden.
 - **Sprechgruppen** – erkannte Sprechgruppen-IDs werden gezählt, mit Zeitstempel gespeichert und lassen sich gezielt auswählen, sodass nur relevante Gruppen in der Ausgabe erscheinen.
 - **Automatische Dekodierung nach Scan** – auf Wunsch startet die TETRA-Dekodierung direkt nach einem Scanvorgang.
-- **Aktivitätserkennung** – Pegelüberwachung signalisiert Aktivität und kann optional Telegram-Benachrichtigungen senden. Erkanntes wird als WAV aufgezeichnet.
+- **Aktivitätserkennung** – Pegelüberwachung signalisiert Aktivität und kann optional Telegram-Benachrichtigungen senden. Erkanntes wird als MP3 aufgezeichnet.
 - **Zell-Informationen** – Dekodierte Cell-IDs, LAC, MCC/MNC und die genutzte Frequenz werden in einer Tabelle gespeichert und lassen sich als CSV exportieren.
 - **Paketstatistiken** – Ein Balkendiagramm zeigt die empfangenen TETRA-Pakettypen.
 - **Scheduler** – Automatische Scan- und Dekodierzyklen laufen periodisch mit konfigurierbarem Intervall.
@@ -213,7 +217,7 @@ Für Live-Audio nutzt Windows die mitgelieferten Programme `tetra-live.exe`, `cw
 - **Echtzeit-Spektrum** – das Spektrum wird während des Scans kontinuierlich dargestellt.
 - **Audio-Demodulation** – `rtl_fm` demoduliert die gewählte Frequenz, PyAudio spielt das Audio ab. Eine anpassbare AGC hält die Lautstärke stabil.
 - **TETRA-Dekodierung** – integriert `receiver1`, `demod_float` oder `float_to_bits` sowie `tetra-rx`, um Kontrollkanäle, Netzinfos und Sprechgruppen zu dekodieren. Mit gebautem Audio-Backend werden unverschlüsselte Sprach-Bursts live als PCM wiedergegeben.
-- **Aktivitätserkennung** – Audio-Pegelüberwachung zeigt Aktivität an und kann optional Telegram-Benachrichtigungen senden. Erkannte Aktivität wird als WAV aufgezeichnet.
+- **Aktivitätserkennung** – Audio-Pegelüberwachung zeigt Aktivität an und kann optional Telegram-Benachrichtigungen senden. Erkannte Aktivität wird als MP3 aufgezeichnet.
 - **Zellinformationen** – dekodierte Cell-IDs, LAC, MCC/MNC und die genutzte Frequenz werden in einer Tabelle gespeichert und können als CSV exportiert werden.
 - **Paketstatistiken** – zeigt ein Balkendiagramm der empfangenen TETRA-Pakettypen.
 - **Scheduler** – automatische Scan- und Dekodierzyklen laufen periodisch mit konfigurierbarem Intervall.

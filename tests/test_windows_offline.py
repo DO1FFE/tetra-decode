@@ -7,7 +7,6 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
-import wave
 
 import aufnahmeverwaltung as aufnahmen
 
@@ -37,12 +36,11 @@ class Offlinepaket(unittest.TestCase):
         with tempfile.TemporaryDirectory() as ordner, mock.patch.dict(os.environ, PATH=""), \
                 mock.patch.object(sys, "frozen", True, create=True), \
                 mock.patch.object(sys, "executable", str(basis / "tetra-decode.exe")):
-            pfad = Path(ordner) / "Prüfung.wav"
-            with wave.open(str(pfad), "wb") as ton:
-                ton.setparams((1, 2, 8000, 0, "NONE", ""))
-                ton.writeframes(bytes(16000))
-            aufnahmen.exportieren(pfad)
-            mp3 = pfad.with_suffix(".mp3")
+            ton = aufnahmen.Aufnahme(ordner, "voice_TS1", 8000, {})
+            ton.writeframes(bytes(16000))
+            ton.close().result(timeout=30)
+            mp3 = ton.ziel
+            self.assertEqual(list(Path(ordner).iterdir()), [mp3])
             self.assertGreater(mp3.stat().st_size, 0)
             subprocess.run([aufnahmen.ffmpeg_pfad(), "-v", "error", "-i", str(mp3),
                             "-f", "null", "-"], check=True, timeout=30,

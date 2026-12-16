@@ -16,7 +16,11 @@ the external decoder components.
 
 **Channel spectrum** opens a window with auto level, smoothing and waterfall. The GNU Radio channel filter supplies 256 samples around the tuned frequency without interrupting reception. Without samples the graph stays blank. Double-clicking or applying a favourite switches to single-frequency mode and briefly interrupts reception while keeping the identifier list.
 
-Enable **Recordings → Auto MP3 for clear speech (direct reception)** to save approved voice audio in **TetraVoice** under your home folder. This option is off by default and requires FFmpeg. Files close after two seconds without voice data, on channel changes or when reception stops. A successful export keeps only the MP3. If conversion fails, the WAV remains. Manual recording takes priority. Minimum duration and storage limits apply.
+Enable **Recordings → Auto MP3 for clear speech (direct reception)** to save approved voice audio in **TetraVoice** under your home folder. This option is off by default and requires FFmpeg. Files close after two seconds without voice data, on channel changes or when reception stops. FFmpeg writes directly to a temporary MP3 file. There is no WAV intermediate or fallback. Manual recording takes priority. Minimum duration and storage limits apply.
+
+**TS 1–4** opens the four-slot mixer for one frequency in Windows direct reception. Choose automatic selection, a fixed slot or Mix all. Enter preferred SSIs separated by commas, highest priority first. Automatic selection uses explicit usage marker assignments from the last ten seconds and otherwise prefers the current audible slot. Ambiguous encryption indications block all slots as a precaution.
+
+Recording saves separate MP3 files for all permitted voice slots at the original decoder level (100%), even if muted, deselected or set to zero volume.
 
 **Record** toggles recording of permitted decoder audio and resets when reception stops. **Recordings** opens shared file rules including MP3. **Favourites** shares entries with advanced mode.
 
@@ -30,9 +34,9 @@ Under **Advanced → Spectrum**, click to select a sample, Ctrl-click for a near
 
 **Auto level** adjusts the vertical scale and waterfall colours. Disable it to freeze the range. **Smooth** affects only the curve. The waterfall shows up to 90 sweeps, newest at the top. **Diagnostics** displays raw statistics and up to 150 sweep and recording events each, with text export.
 
-**Recordings** sets rules for new WAV recordings. Use **Record** to start and finish a recording. The button shows the format and the duration of recorded audio. Waiting means the recorder is armed. MP3 export starts when the WAV file is closed. Filters and limits are off by default. Digital silence means all samples are zero. Minimum duration also discards short recordings containing audio. The Windows offline installer includes FFmpeg with libmp3lame for MP3 export.
+**Recordings** sets rules for new MP3 recordings. Use **Record** to start and finish a recording. The button shows the format and the duration of recorded audio. Waiting means the recorder is armed. The temporary MP3 file is renamed on completion. Filters and limits are off by default. Digital silence means all samples are zero. Minimum duration also discards short recordings containing audio. The Windows offline installer includes FFmpeg with libmp3lame for MP3 export.
 
-Age and storage limits permanently delete older files using the new `voice_TD_` or `rec_TD_` naming scheme when a recording finishes. WAV and MP3 count together per folder. The latest recording is kept even if it exceeds the limit. Legacy filenames are left untouched.
+Age and storage limits permanently delete older files using the new `voice_TS1_TD_` through `voice_TS4_TD_`, `voice_TD_` or `rec_TD_` naming scheme when a recording finishes. WAV and MP3 count together per folder. The latest recording is kept even if it exceeds the limit. Legacy filenames are left untouched.
 
 ## Select English
 

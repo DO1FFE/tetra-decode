@@ -6,11 +6,12 @@ import shutil
 import tempfile
 import unittest
 from unittest import mock
-import wave
+import subprocess
 
 from aufnahmeverwaltung import Aufnahme, Sprachaufnahme, geprüfte_regeln, begrenzen, verlauf
 
 
+@unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg fehlt")
 class AufnahmeTests(unittest.TestCase):
     def setUp(self):
         profil = tempfile.TemporaryDirectory()
@@ -29,9 +30,9 @@ class AufnahmeTests(unittest.TestCase):
         self.assertFalse(self.schreiben(b"\1\0", mindestdauer=1).exists())
         for rate in (8000, 48000):
             ziel = self.schreiben(b"\1\0" * rate, rate, stille=True, mindestdauer=1)
-            with wave.open(str(ziel)) as datei:
-                self.assertEqual(datei.getframerate(), rate)
-                self.assertEqual(datei.getnframes(), rate)
+            self.assertEqual(ziel.suffix, ".mp3")
+            ton = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(ziel), "-f", "s16le", "-"])
+            self.assertEqual(len(ton), 2 * rate)
 
     def test_ungültige_grenzen_löschen_nichts(self):
         alt = self.schreiben(bytes(160))
@@ -47,17 +48,17 @@ class AufnahmeTests(unittest.TestCase):
         begrenzen(self.ordner, 1, 0)
         self.assertFalse(alt.exists())
         self.assertTrue(fremd.exists())
-        groß = self.schreiben(bytes(1100000))
-        neu = self.schreiben(bytes(1200000), mb=1)
+        groß = self.schreiben(bytes(160))
+        groß.write_bytes(bytes(1100000))
+        neu = self.schreiben(bytes(160), mb=1)
         self.assertFalse(groß.exists())
         self.assertTrue(neu.exists())
 
-    def test_ohne_ffmpeg_bleibt_wav(self):
-        with mock.patch("aufnahmeverwaltung.shutil.which", return_value=None):
-            with self.assertLogs("tetra.aufnahmeverwaltung", level="ERROR"):
-                ziel = self.schreiben(bytes(16000), mp3=True)
-        self.assertTrue(ziel.exists())
-        self.assertIn("FFmpeg", verlauf()[-1])
+    def test_ohne_ffmpeg_keine_wav(self):
+        with mock.patch("aufnahmeverwaltung.ffmpeg_pfad", return_value=None):
+            with self.assertRaises(OSError):
+                self.schreiben(bytes(16000))
+        self.assertFalse(list(self.ordner.iterdir()))
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg fehlt")
     def test_automatische_mp3(self):

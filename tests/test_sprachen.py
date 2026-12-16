@@ -294,7 +294,7 @@ class OberflächeTests(unittest.TestCase):
             spieler.puffer.einfügen(b"vorher")
             s.aufnahme.setChecked(True)
             spieler.puffer.einfügen(b"eins")
-            datei.return_value.datei.getnframes.return_value = 61*8000
+            datei.return_value.anzahl = 61*8000
             datei.return_value.rate = 8000
             s._anzeigen()
             self.assertIn("01:01", s.aufnahme.text())
@@ -533,6 +533,102 @@ class OberflächeTests(unittest.TestCase):
         d.direktpuffer = None
         d._pcm_weitergeben(ton)
         d.auto_mp3.einfügen.assert_called_once_with(ton, (1, 5))
+
+    def test_vier_decoder_und_verschlüsselung(self):
+        ton = self.gui.Vierkanalton()
+        gruppe = self.gui.ZeitschlitzDecoder(self.gui.WindowsLiveAudio, lambda _: None, lambda: ton, "safe")
+        for kanal in gruppe.kanäle:
+            kanal.kanal = mock.Mock()
+            kanal.kanal.stdin.write.return_value = 1380
+            kanal._running.set()
+        gruppe.set_clear_audio()
+        gruppe.ressourcen("RESOURCE Encr=0 Addr=SSI + Usage Marker(123/U6)", False)
+        for i in range(4):
+            gruppe.rahmen(f"TD-RAHMEN {i+1} {i+1} {i+4} " + "10"*216)
+            gruppe.kanäle[i].audio_callback(bytes(320))
+        self.assertEqual([k.vollrahmen for k in gruppe.kanäle], [1]*4)
+        self.assertEqual(ton.kennungen, [None, None, 123, None])
+        self.assertTrue(gruppe.ressourcen("RESOURCE Encr=1 Addr=SSI + Usage Marker(123/U6)", True))
+        gruppe.set_clear_audio()
+        for kanal in gruppe.kanäle:
+            kanal.audio_callback(bytes(320))
+        self.assertEqual([p.eingang for p in ton.puffer], [640, 640, 320, 640])
+        gruppe.set_encrypted()
+        self.assertTrue(all(ton.gesperrt))
+
+    def test_zeitschlitzhilfe(self):
+        f = self._neues_fenster()
+        f.schnellstart_einrichten()
+        f.schnell.platztaste.click()
+        d = f.schnell.platzdialog
+        qt = self.gui.QtCore
+        self.anwendung.sendEvent(d, qt.QEvent(qt.QEvent.EnterWhatsThisMode))
+        self.anwendung.processEvents()
+        self.assertTrue(d.hilfe.isVisible())
+        self.assertIn("100 %", d.hilfe.findChild(self.gui.QtWidgets.QTextBrowser).toPlainText())
+        d.hilfe.accept()
+        self.assertTrue(d.isVisible())
+        d.close()
+
+    def test_historie_je_frequenz(self):
+        f = self._neues_fenster()
+        f.schnellstart_einrichten()
+        s = f.schnell
+        s._platzfrequenz(420000000)
+        s.platzverlauf.merke(1, "daten")
+        s._platzfrequenz(421000000)
+        self.assertFalse(any(s.platzverlauf.zeiten))
+        s.platzverlauf.merke(2, "netz")
+        s._platzfrequenz(420000000)
+        s.platztaste.click()
+        self.assertIn("○ Daten", s.historie[1].text())
+        self.assertNotIn("Netz", s.historie[2].text())
+        self.assertFalse(any(aktuell for _, aktuell in s.platzverlauf.stand(self.gui.time.monotonic(), True)))
+        s.platzdialog.close()
+
+    def test_syncverlauf_und_audio(self):
+        m = self.gui.Vierkanalton()
+        d = self.gui.ZeitschlitzDecoder(self.gui.WindowsLiveAudio, lambda _: None, lambda: m, "safe")
+        for _ in range(12):
+            d.rahmen("TD-TAKT 350 0 0 0")
+        m.puffer[3].unterläufe = 2
+        d.rahmen("TD-TAKT 328 22 5 0")
+        d.rahmen("TD-TAKT ungültig")
+        self.assertEqual(len(d.taktverlauf), 12)
+        self.assertEqual(d.taktverlauf[-1][1:], ((328, 22, 5, 0), (0, 0, 0, 2)))
+        d.rahmen("TD-TAKT 350 0 0 0")
+        self.assertEqual(d.taktverlauf[-1][2], (0, 0, 0, 0))
+
+    def test_aufnahmeknopf_breite(self):
+        f = self._neues_fenster()
+        f.schnellstart_einrichten()
+        f.resize(1242, 806)
+        f.show()
+        s = f.schnell
+        for design in (1, 2):
+            f.design_oben.setCurrentIndex(design)
+            for sprache in (0, 1):
+                f.sprachwahl_oben.setCurrentIndex(sprache)
+                for aktiv in (False, True):
+                    s.aufnahme.setChecked(aktiv)
+                    self.anwendung.processEvents()
+                    self.assertGreaterEqual(s.aufnahme.width(),
+                        s.aufnahme.fontMetrics().horizontalAdvance(s.aufnahme.text()) + 20)
+
+    def test_platzdialog(self):
+        f = self._neues_fenster()
+        f.schnellstart_einrichten()
+        s = f.schnell
+        s.mischer = self.gui.Vierkanalton()
+        s.platztaste.click()
+        s.platzwahl.setCurrentIndex(5)
+        s.vorrang.setText("123, 456, 123")
+        s.platzfelder[1][2].click()
+        s.platzfelder[2][3].setValue(33)
+        self.assertEqual(s.mischer.wahl, 5)
+        self.assertEqual(s.mischer.priorität, (123, 456))
+        self.assertEqual(s.mischer.regler, (100, 0, 33, 100))
+        s.platzdialog.close()
 
     def test_windows_rahmen_nur_bei_freigabe(self):
         import struct
