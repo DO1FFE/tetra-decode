@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TETRA Decode 2026.12.16.9 – Windows-Download und Anleitung</title>
-<meta name="description" content="TETRA Decode 2026.12.16.9 für Windows x64 mit Kanalspektrum, Wasserfall, Favoriten und Audiodiagnose. Download, SHA-256 und Anleitung.">
+<title>TETRA Decode 2026.12.16.12 – Windows-Download und Anleitung</title>
+<meta name="description" content="TETRA Decode 2026.12.16.12 für Windows x64 mit vier parallelen Zeitschlitzen, MP3-Aufnahmen und Sync-Diagnose. Download, SHA-256 und Anleitung.">
 <link rel="icon" type="image/png" sizes="16x16" href="funkmast-16.png">
 <link rel="icon" type="image/png" sizes="32x32" href="funkmast-32.png">
 <link rel="apple-touch-icon" href="funkmast-256.png">
@@ -17,8 +17,8 @@
 <div><small>Windows x64 &nbsp; / &nbsp; Deutsch &amp; English</small>
 <h1>TETRA Decode</h1>
 <p class="intro">Empfange TETRA mit deinem RTL-SDR-Stick direkt unter Windows. Prüfe die Signalqualität und höre unverschlüsselte Sprache ohne WSL.</p>
-<a class="laden" href="https://github.com/DO1FFE/tetra-decode/releases/download/alpha-2026.12.16.9-de-en/TETRA-Decode-2026.12.16.9-Windows-x64-Offline-Setup.exe"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 2v13m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>Installer herunterladen</a>
-<p class="info">Alpha 2026.12.16.9 · Offline-Paket · 802,5 MB · EXE</p>
+<a class="laden" href="https://github.com/DO1FFE/tetra-decode/releases/download/alpha-2026.12.16.12-de-en/TETRA-Decode-2026.12.16.12-Windows-x64-Offline-Setup.exe"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 2v13m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>Installer herunterladen</a>
+<p class="info">Alpha 2026.12.16.12 · Offline-Paket · 802,6 MB · EXE</p>
 <a href="#prüfung">SHA-256 prüfen</a></div>
 <figure><figcaption><span>● &nbsp; Spektrum</span> Simulation</figcaption>
 <svg viewBox="0 0 400 160" aria-hidden="true"><defs><pattern id="gitter" width="40" height="32" patternUnits="userSpaceOnUse"><path d="M0 32V0H40" fill="none" stroke="#375266"/></pattern><linearGradient id="verlauf" x2="0" y2="1"><stop stop-color="#4ef0c8" stop-opacity=".55"/><stop offset="1" stop-color="#4ef0c8" stop-opacity="0"/></linearGradient></defs>
@@ -28,26 +28,26 @@
 <div class="wert">S-Meter <strong>S9 +5 dB</strong></div></figure>
 </section>
 <section id="neu">
-<small>Alpha 2026.12.16.9</small>
+<small>Alpha 2026.12.16.12</small>
 <h2>Neu im Direktempfang</h2>
 <div class="neuheiten">
-<div><h3>Lautstärke und Stummschalter</h3><p>Regle die Wiedergabe im Direktempfang zwischen 0 und 100 %. Mit <b>Stumm</b> schaltest du den Ton aus. Die Aufnahmen behalten ihren Pegel. Deine Einstellungen bleiben beim Neustart erhalten.</p></div>
-<div><h3>Signal und Synchronisation</h3><p>Beobachte den Signalverlauf der letzten 60 Sekunden, die Synchronisationsquote und die vier Zeitschlitze. Unter <b>Diagnose</b> siehst du auch Korrekturen und erneute Synchronisationen.</p></div>
+<div><h3>Vier Zeitschlitze parallel</h3><p>Öffne <b>TS 1–4</b> und höre einen einzelnen Zeitschlitz oder mische mehrere auf derselben Frequenz. Die Automatik bevorzugt die von dir eingetragenen SSI, sofern der Decoder sie zuordnen kann. Lautstärke und Stummschaltung kannst du für jeden Zeitschlitz einzeln einstellen.</p></div>
+<div><h3>Aktivität je Frequenz</h3><p>Die farbige Historie zeigt seit Programmstart unter anderem Sprache, Daten und Netzsignale. Volle Punkte markieren die letzten 0,8 Sekunden, offene Punkte frühere Aktivität. Im Fenster <b>TS 1–4</b> öffnest du die Hilfe mit dem Fragezeichen oder <kbd>F1</kbd>.</p></div>
 <div><h3>Kanalspektrum und Wasserfall</h3>
 <p>Öffne <b>Kanalspektrum</b>, während der Empfang läuft. Der Wasserfall zeigt bis zu 90 Messläufe, den neuesten ganz oben. Mit <b>Autopegel</b> passt sich die Skala an. <b>Glätten</b> beruhigt die Kurve, die Messwerte bleiben unverändert.</p></div>
 <div><h3>Frequenzen auswählen und merken</h3>
 <p>Zoome mit dem Mausrad ins Spektrum. Mit <kbd>Strg</kbd> und einem Klick markierst du eine Signalspitze in der Nähe. Ein Doppelklick wechselt die Frequenz, ein Rechtsklick speichert sie als Favorit. Unter <b>Favoriten</b> kannst du die Liste als JSON exportieren und importieren.</p></div>
-<div><h3>Aufnahmen verwalten</h3>
-<p>Mit <b>Aufnehmen</b> startest du eine manuelle Aufnahme. Unter <b>Aufnahmen</b> kannst du Auto-MP3 für unverschlüsselte Sprache aktivieren. Die Automatik ist zunächst aus. Nach zwei Sekunden ohne Sprachdaten schließt sie die Datei ab. Manuelle Aufnahmen haben Vorrang. Aktive Speichergrenzen können ältere Aufnahmen dauerhaft löschen.</p></div>
+<div><h3>Separate MP3-Aufnahmen</h3>
+<p>Mit <b>Aufnehmen</b> startest du manuell. Unter <b>Aufnahmen</b> kannst du Auto-MP3 für unverschlüsselte Sprache aktivieren. Jeder freigegebene Sprachkanal erhält eine eigene MP3-Datei mit unverändertem Eingangspegel, auch bei stummer Wiedergabe. Es entstehen keine WAV-Zwischendateien. Aktive Speichergrenzen können ältere Aufnahmen dauerhaft löschen.</p></div>
 <div><h3>Audioaussetzer untersuchen</h3>
-<p>Die Anzeige unterscheidet Pausen im eingehenden Audiostrom von geschätzten Aussetzern bei der Wiedergabe. Unter <b>Diagnose</b> findest du auch die Anzahl der Vollrahmen und Teilrahmen.</p></div>
+<p>Unter <b>Diagnose</b> siehst du die letzten zwölf Messfenster mit je 350 Zeitschlitzen. Vergleiche verpasste Treffer, Zeitkorrekturen und Neustarts mit den neuen geschätzten Aussetzern auf TS 1 bis 4. Eine Lücke bedeutet nicht automatisch einen hörbaren Aussetzer.</p></div>
 </div>
-<p class="info">Hell und Dunkel verwenden einheitliche Feldgrößen. Für kleine Fenster gibt es die Kompaktansicht. Ein Suchfeld filtert die Tabelle der Kennungen.</p>
+<p class="info">Der Aufnahmeknopf berücksichtigt jetzt die Schriftbreite bei hoher Windows-Skalierung. So bleibt auch „Wartet · MP3“ vollständig sichtbar.</p>
 </section>
 <section id="anleitung"><small>Erste Schritte</small><h2>Installation und Empfang</h2>
 <ol>
 <li><h3>Komplettpaket installieren</h3>Du brauchst Windows 10 oder 11 auf einem x64-PC, Administratorrechte, einen RTL-SDR-Stick und eine passende Antenne. Vergleiche die Prüfsumme, öffne die EXE und wähle Deutsch oder Englisch. Das Setup enthält Radioconda, SDR-Werkzeuge und Decoder.</li>
-<li><h3>Vor dem Update</h3>Beende TETRA Decode. Version 2026.12.16.9 behebt eine Startschleife der vorherigen Version. Das Offline-Paket enthält auch FFmpeg für den MP3-Export.</li>
+<li><h3>Vor dem Update</h3>Beende TETRA Decode. Der Offline-Installer enthält FFmpeg für die direkte MP3-Aufnahme und alle vier Windows-Sprachdecoder. Vorhandene WAV-Dateien werden beim Update nicht umgewandelt.</li>
 <li><h3>Stick verbinden</h3>Schließe den Stick an und öffne TETRA Decode. Klicke auf <b>Stick starten</b>. Falls Windows den Stick nicht erkennt, prüfe die Treiberzuordnung mit dem mitgelieferten Zadig. Wähle nur die eindeutig identifizierte SDR-Schnittstelle für WinUSB. Ein falscher Treiber kann andere USB-Geräte außer Betrieb setzen.</li>
 <li><h3>Empfang starten</h3>Wähle <b>Einzelfrequenz</b> für einen festen Kanal oder <b>Bereich</b> für die Suche. Gib die Frequenz in MHz ein oder wähle den Suchbereich und klicke auf <b>Starten</b>. Ein einzelner Tuner prüft Kanäle nacheinander. Nutze das Programm ausschließlich für Aussendungen, zu deren Empfang du berechtigt bist.</li>
 </ol></section>
@@ -55,7 +55,7 @@
 <details><summary>Wie lese ich die Anzeigen?</summary><p>Das S-Meter zeigt den relativen Pegel. Ein höherer geschätzter Signal-Rausch-Abstand (SNR) und eine niedrigere Fehlervektorgröße (EVM) sprechen für ein besseres Signal. Die Diagnose zeigt zusätzlich die CRC-Prüfergebnisse der letzten fünf Sekunden.</p></details>
 <details><summary>Warum höre ich keinen Ton?</summary><p>Prüfe zuerst Stummschalter und Lautstärke, dann das Windows-Ausgabegerät und die Kennungsauswahl. Der Kanal kann gerade ausschließlich Daten übertragen. Bei einem Verschlüsselungshinweis bleibt die Wiedergabe vorsorglich stumm. Der Hinweis kann auch einen Netzdienst betreffen.</p></details>
 <details><summary>Wie filtere ich Meldungen und ändere die Sprache?</summary><p>Über „Alle Kennungen“ wählst du mehrere Kennungen aus. Unter „Ausblenden“ kannst du einzelne Meldungsarten ausblenden. Oben rechts neben „Erweitert“ wechselst du zwischen Deutsch und Englisch.</p></details>
-<details id="prüfung" open><summary>Wie prüfe ich den Download?</summary><p>Öffne PowerShell im Downloadordner und führe diesen Befehl aus.</p><pre>Get-FileHash .\TETRA-Decode-2026.12.16.9-Windows-x64-Offline-Setup.exe -Algorithm SHA256</pre><p>Vergleiche alle Zeichen mit diesem SHA-256-Wert. Bei Abweichungen die Datei nicht starten.</p><pre>3b03d7c745803032b566cef75788e0a3592ebfdea37d48b00fcad320890f8b72</pre><p><a href="https://github.com/DO1FFE/tetra-decode/releases/download/alpha-2026.12.16.9-de-en/TETRA-Decode-2026.12.16.9-Windows-x64-Offline-Setup.exe.sha256">Prüfsumme Komplettpaket</a></p><p><a href="https://github.com/DO1FFE/tetra-decode/releases/tag/alpha-2026.12.16.9-de-en">Version auf GitHub</a></p></details>
+<details id="prüfung" open><summary>Wie prüfe ich den Download?</summary><p>Öffne PowerShell im Downloadordner und führe diesen Befehl aus.</p><pre>Get-FileHash .\TETRA-Decode-2026.12.16.12-Windows-x64-Offline-Setup.exe -Algorithm SHA256</pre><p>Vergleiche alle Zeichen mit diesem SHA-256-Wert. Bei Abweichungen die Datei nicht starten.</p><pre>54ffba3473da8723873cd52c0061f2e03268529d116ab9724a0ec7c6ef5e4941</pre><p><a href="https://github.com/DO1FFE/tetra-decode/releases/download/alpha-2026.12.16.12-de-en/TETRA-Decode-2026.12.16.12-Windows-x64-Offline-Setup.exe.sha256">Prüfsumme Komplettpaket</a></p><p><a href="https://github.com/DO1FFE/tetra-decode/releases/tag/alpha-2026.12.16.12-de-en">Version auf GitHub</a></p></details>
 </section></main>
 <footer><span>© 2026 Erik Schauer, <a href="mailto:do1ffe@darc.de">do1ffe@darc.de</a></span><a href="https://do1ffe.de/impressum">Impressum</a><a href="https://do1ffe.de/datenschutz">Datenschutz</a></footer>
 </body></html>
