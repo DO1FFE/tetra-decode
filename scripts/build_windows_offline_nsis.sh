@@ -22,11 +22,9 @@ command -v makensis >/dev/null 2>&1 || die "makensis fehlt. Installiere NSIS, z.
 [[ -f installer_payload/osmocom-tetra/tetra-rx.exe ]] || die "osmocom-tetra-Payload fehlt."
 [[ -f installer_payload/rtl-sdr/x64/rtl_sdr.exe ]] || die "RTL-SDR-Payload fehlt."
 [[ -f installer_payload/zadig/zadig.exe ]] || die "Zadig-Payload fehlt."
-[[ -f installer_payload/wsl-audio-backend/tools/osmocom-tetra/bin/tetra-rx ]] || die "WSL-Audio-Backend tetra-rx fehlt."
-[[ -f installer_payload/wsl-audio-backend/tools/osmocom-tetra/lib/libosmocore.so.16 ]] || die "WSL-Audio-Backend libosmocore fehlt."
-[[ -f installer_payload/wsl-audio-backend/tools/tetra-codec/bin/tetra-audio-backend ]] || die "WSL-Audio-Backend-Programm fehlt."
-[[ -f installer_payload/wsl-audio-backend/tools/tetra-codec/bin/cdecoder ]] || die "WSL-Audio-Backend cdecoder fehlt."
-[[ -f installer_payload/wsl-audio-backend/tools/tetra-codec/bin/sdecoder ]] || die "WSL-Audio-Backend sdecoder fehlt."
+for datei in windows-live/{tetra-live,cwin,swin}.exe ffmpeg/{LICENSE,README.txt,avcodec-63.dll,avdevice-63.dll,avfilter-12.dll,avformat-63.dll,avutil-61.dll,ffmpeg.exe,swresample-7.dll,swscale-10.dll}; do
+    [[ -f "installer_payload/$datei" ]] || die "Pflichtdatei fehlt: $datei"
+done
 find installer_payload/gnuradio -maxdepth 1 -name 'radioconda-*-Windows-x86_64.exe' -print -quit | grep -q . || \
     die "Radioconda/GNU-Radio-Payload fehlt. Baue zuerst mit scripts/build_windows_installer.ps1 oder lade den Payload nach installer_payload/gnuradio."
 

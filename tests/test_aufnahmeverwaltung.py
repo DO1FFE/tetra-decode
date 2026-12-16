@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 import wave
 
-from aufnahmeverwaltung import Aufnahme, begrenzen, verlauf
+from aufnahmeverwaltung import Aufnahme, Sprachaufnahme, geprüfte_regeln, begrenzen, verlauf
 
 
 class AufnahmeTests(unittest.TestCase):
@@ -58,6 +58,30 @@ class AufnahmeTests(unittest.TestCase):
                 ziel = self.schreiben(bytes(16000), mp3=True)
         self.assertTrue(ziel.exists())
         self.assertIn("FFmpeg", verlauf()[-1])
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg fehlt")
+    def test_automatische_mp3(self):
+        from aufnahmeverwaltung import _arbeit
+        self.assertFalse(geprüfte_regeln({"auto_mp3": "ja"})["auto_mp3"])
+        auto = Sprachaufnahme(self.ordner, {})
+        with mock.patch("aufnahmeverwaltung.time.monotonic", return_value=1) as zeit:
+            auto.einfügen(bytes(320), (1, 5))
+            auto.aktualisieren()
+            self.assertIsNone(auto.aufnahme)
+            for t, platz in [(1, 1), (1.1, 1), (3.2, 1), (3.3, 2)]:
+                zeit.return_value = t
+                auto.einfügen(b"\1\2" * 800, (platz, 5))
+            auto.aktualisieren()
+            self.assertIsNotNone(auto.aufnahme)
+            zeit.return_value = 5.4
+            auto.aktualisieren()
+            self.assertIsNone(auto.aufnahme)
+            auto.aktualisieren(ende=True)
+            auto.einfügen(b"\1\2", (2, 5))
+            self.assertFalse(auto.blöcke)
+        _arbeit.submit(lambda: None).result(timeout=15)
+        self.assertEqual(len(list(self.ordner.iterdir())), 3)
+        self.assertEqual(len([p for p in self.ordner.glob("*.mp3") if p.stat().st_size > 100]), 3)
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg fehlt")
     def test_echter_export(self):

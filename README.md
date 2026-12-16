@@ -14,9 +14,17 @@ Zusätzliche Funktionen umfassen einen Scheduler für automatische Scan- und Dek
 
 ## Werkzeuge im Direktempfang
 
+Oben stehen die Designs **System**, **Hell** und **Dunkel** zur Wahl. **Kompakt** schafft mehr Platz für Kennungen und Meldungen. Mit **Audiodetails** bzw. **Audio** lassen sich die technischen Werte einblenden.
+
+Die Kurve zeigt 60 Sekunden SNR. Die farbige Bewertung ist ein Richtwert für die Signalqualität. **Sync** zählt erkannte Zeitschlitze im letzten Messfenster. Die Felder 1 bis 4 markieren kürzlich erkannte Sprachrahmen. Grau bedeutet, dass in den letzten 0,8 Sekunden keine Sprache beobachtet wurde. Datenverkehr kann trotzdem stattfinden. Der Audiopegel zeigt die digitale Spitze im letzten Messintervall.
+
+Klicke zum Sortieren auf einen Spaltenkopf. **Tabelle filtern** durchsucht alle Spalten, ohne die Audioauswahl zu ändern. Frische Kennungen sind drei Sekunden lang markiert. Ein Doppelklick auf eine Meldung öffnet **Details**. Mit **Rohdaten anzeigen** siehst du zusätzlich die ursprüngliche Decoderzeile.
+
 **Kanalspektrum** öffnet ein eigenes Fenster mit Autopegel, Glättung und Wasserfall. Der GNU-Radio-Kanalfilter liefert 256 Messpunkte um die Empfangsfrequenz. Dafür muss der Stick den Kanal nicht verlassen. Ohne Messdaten bleibt das Diagramm leer. Ein Doppelklick oder die Übernahme eines Favoriten wechselt zur Einzelfrequenz und unterbricht einen laufenden Empfang kurz. Die Liste der Kennungen bleibt erhalten.
 
-**WAV speichern** schaltet die Aufnahme des freigegebenen Decoder-Audios ein und aus. Beim Empfangsstopp wird der Haken zurückgesetzt. **Aufnahmen** öffnet die gemeinsamen Dateiregeln einschließlich MP3. **Favoriten** nutzt dieselben Einträge wie der erweiterte Modus.
+Unter **Aufnahmen → Auto-MP3 bei unverschlüsselter Sprache (Direktempfang)** lässt sich die standardmäßig ausgeschaltete Automatik aktivieren. Sie benötigt FFmpeg und speichert freigegebene Sprachdaten in **TetraVoice** im Benutzerordner. Nach zwei Sekunden ohne Sprachdaten, bei Kanalwechsel oder Stopp endet die Datei. Bei erfolgreichem Export bleibt nur die MP3, bei Exportfehlern die WAV. Manuelle Aufnahmen haben Vorrang. Mindestdauer und Speichergrenzen gelten auch hier.
+
+**Aufnehmen** schaltet die Aufnahme des freigegebenen Decoder-Audios ein und aus. Beim Empfangsstopp wird der Haken zurückgesetzt. **Aufnahmen** öffnet die gemeinsamen Dateiregeln einschließlich MP3. **Favoriten** nutzt dieselben Einträge wie der erweiterte Modus.
 
 **Signalqualität** zeigt beim Windows-Liveempfang den geschätzten Signal-Rausch-Abstand (SNR) und die relative Abweichung der Symbole von ihrer idealen Lage (EVM). Höhere SNR und kleinere EVM sind günstiger. Die Anzeige verwendet den Median der letzten Sekunde. Die Schätzung folgt dem [QPSK-Verfahren von DSD-neo](https://github.com/arancormonk/dsd-neo/blob/a828d7abdd56cb041d795c9312cebd6b811aebe2/src/io/radio/rtl_view_rings.cpp) mit [TETRA-Bandbreitenkorrektur](https://github.com/arancormonk/dsd-neo/blob/a828d7abdd56cb041d795c9312cebd6b811aebe2/src/dsp/snr_bias.cpp). Auch Rauschen kann Messwerte liefern. Die Diagnose zeigt zusätzlich die CRC-Prüfungen erkannter Blöcke und die Extremwerte der letzten 30 Sekunden.
 
@@ -28,7 +36,7 @@ Unter **Erweitert → Spektrum** markiert ein Klick einen Messpunkt. Strg + Klic
 
 **Autopegel** passt die vertikale Skala und die Wasserfallfarben an. Ausschalten hält den Bereich fest. **Glätten** beeinflusst nur die Kurve. Der Wasserfall zeigt bis zu 90 Läufe, die neuesten oben. **Diagnose** zeigt Rohwertstatistik und jeweils bis zu 150 Mess- und Aufnahmeereignisse und kann sie als Text speichern.
 
-**Aufnahmen** legt die Regeln für künftig gestartete WAV-Aufnahmen fest. Die Aufnahme selbst aktivierst du mit **WAV speichern**. Alle Filter und Grenzen sind zunächst aus. Digitale Stille bedeutet ausschließlich Nullwerte. Eine Mindestdauer verwirft auch kürzere Aufnahmen mit Ton. Für zusätzliche MP3-Dateien muss FFmpeg mit libmp3lame im Suchpfad liegen.
+**Aufnahmen** legt die Regeln für künftig gestartete WAV-Aufnahmen fest. Mit **Aufnehmen** startest und beendest du die Aufnahme. Der rote Knopf zeigt das Format und die Dauer der aufgenommenen Audiodaten. „Wartet“ bedeutet, dass die Aufnahme vorgemerkt ist. Die MP3-Datei entsteht nach Abschluss der WAV-Aufnahme. Alle Filter und Grenzen sind zunächst aus. Digitale Stille bedeutet ausschließlich Nullwerte. Eine Mindestdauer verwirft auch kürzere Aufnahmen mit Ton. Der Windows-Offline-Installer enthält FFmpeg mit libmp3lame für zusätzliche MP3-Dateien.
 
 Aktivierte Alters- und Speichergrenzen löschen nach Aufnahmeende ältere Dateien mit dem neuen Namensschema `voice_TD_` oder `rec_TD_` dauerhaft. WAV und MP3 zählen zusammen je Ordner. Die aktuelle Aufnahme bleibt auch bei Überschreitung erhalten. Frühere Dateinamen bleiben unberührt.
 
@@ -80,10 +88,7 @@ git submodule update --init --recursive
 ./scripts/ensure_osmocom_tetra.sh
 ```
 
-Unter Windows initialisiert `scripts/ensure_osmocom_tetra.ps1` das Submodule
-und versucht den Build in WSL. Das Windows-Paket bringt zusätzlich native
-Osmocom-TETRA-Binaries mit; der WSL-/Source-Build bleibt nur als Fallback
-erhalten.
+Unter Windows enthält der Offline-Installer die nativen Decoder und ihre Laufzeitbibliotheken. Installation und Betrieb benötigen kein WSL.
 
 Eine portable Windows-EXE liegt im Repo als `tetra-decode.exe`. Sie enthält die
 Python-GUI-Abhängigkeiten. SDR-/Osmocom-Tools werden vom Windows-Installer als
@@ -94,11 +99,7 @@ Payload eingerichtet.
 Der komplette Windows-Installer liegt unter `dist-installer` und installiert
 die App, RTL-SDR, Zadig, die gebündelten nativen Osmocom-TETRA-Binaries
 (`tetra-rx.exe`, `float_to_bits.exe`), Radioconda/GNU Radio und das
-jeweils gebaute Audio-Backend. Die native Variante läuft ohne WSL.
-Die bisherige WSL-Variante enthält vorgebaute
-x86_64-Linux-Werkzeuge, `cdecoder`, `sdecoder`, `tetra-audio-backend` und die
-benötigten Linux-Bibliotheken. Das Zielsystem benötigt dafür weder winget noch
-Chocolatey noch Internet-Zugriff.
+native Windows-Audio-Backend sowie FFmpeg mit MP3-Unterstützung. Am Zielrechner ist kein Internetzugriff erforderlich.
 Details zum reproduzierbaren Windows-Build stehen in `WINDOWS_INSTALLER.md`.
 
 ## Funktionen
@@ -204,19 +205,7 @@ Er installiert alle benötigten Zusatzkomponenten lokal mit, damit die Anwendung
 direkt nach der Installation startbereit ist. `setup.ps1` und `install.ps1`
 bleiben nur als Entwickler-/Fallback-Skripte erhalten.
 
-Für Live-Audio aus unverschlüsselten TETRA-Sprachkanälen gibt es zusätzlich
-ein WSL-Backend. Nur die WSL-Variante des Offline-Installers bringt es mit:
-gepatchtes `tetra-rx`, `cdecoder`, `sdecoder`, `tetra-audio-backend` und die
-benötigten Linux-Bibliotheken. Ein nachträglicher ETSI-Codec-Download oder
-die Installation von WSL-Buildpaketen ist dafür nicht nötig. Das Skript bleibt
-nur zum erneuten Bauen der Backend-Payload erhalten:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\ensure_tetra_audio_backend.ps1
-```
-
-Die GUI nutzt dieses Backend automatisch, wenn „Decoder-Audio“ aktiv ist.
-Verschlüsselte TETRA-Kanäle werden erkannt und bleiben stumm.
+Für Live-Audio nutzt Windows die mitgelieferten Programme `tetra-live.exe`, `cwin.exe` und `swin.exe`. Bei einem Verschlüsselungshinweis bleibt die Wiedergabe vorsorglich stumm.
 
 ## Funktionen
 

@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [switch] $RequireBundledGnuRadio
 )
@@ -26,7 +26,7 @@ function Get-GnuRadioPythonCandidates {
 
     foreach ($name in @('python3.exe', 'python.exe')) {
         $cmd = Get-Command $name -ErrorAction SilentlyContinue
-        if ($cmd) { $candidates.Add($cmd.Source) }
+        if ($cmd -and $cmd.Source -notlike '*\WindowsApps\*') { $candidates.Add($cmd.Source) }
     }
 
     foreach ($root in @(
@@ -82,7 +82,7 @@ function Test-GnuRadioPython {
         if ($prefix) {
             $env:Path = (($prefix + ($oldPath -split ';')) | Where-Object { $_ } | Select-Object -Unique) -join ';'
         }
-        & $Python -c 'import gnuradio' *> $null
+        & $Python -c 'import numpy; from gnuradio import gr, blocks, digital, filter, analog; from gnuradio.fft import window' *> $null
         return ($LASTEXITCODE -eq 0)
     } catch {
         return $false
@@ -105,8 +105,8 @@ function Test-InstallerChecksum {
 
     $checksumPath = "$($Installer.FullName).sha256"
     if (-not (Test-Path $checksumPath)) {
-        Write-Step "Keine Prüfsumme für $($Installer.Name) gefunden; überspringe Integritätsprüfung."
-        return $true
+        Write-Warning "Prüfsumme für $($Installer.Name) fehlt."
+        return $false
     }
 
     try {

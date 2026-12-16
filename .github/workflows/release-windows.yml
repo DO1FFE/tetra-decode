@@ -21,23 +21,13 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Abhängigkeiten installieren
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
-          python -m pip install pyinstaller
-
-      - name: EXE bauen
-        run: |
-          pyinstaller --onefile --windowed --icon tetra-decode.ico --add-data "VERSION:." sdr_gui.py
-
       - name: Inno Setup installieren
         run: |
           choco install innosetup -y
 
       - name: Installer bauen
         run: |
-          iscc installer.iss
+          .\scripts\build_windows_installer.ps1
 
       - name: Release erstellen und Artefakte hochladen
         uses: softprops/action-gh-release@v2
@@ -46,5 +36,4 @@ jobs:
           body: |
             Automatisch erstellter Release für den Tag ${{ github.ref_name }}.
           files: |
-            dist/*.exe
-            dist-installer/*.exe
+            dist-installer/TETRA-Decode-Windows-Alpha-DE-EN-Setup.exe*

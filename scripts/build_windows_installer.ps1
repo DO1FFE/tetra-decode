@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [switch] $KeinePythonErstellung,
     [switch] $KeinePaketInstallation,
@@ -64,6 +64,10 @@ function Lade-GnuRadioPayload {
     $zielOrdner = Join-Path $ProjektWurzel 'installer_payload\gnuradio'
     New-Item -ItemType Directory -Force -Path $zielOrdner | Out-Null
 
+    $lokal = @(Get-ChildItem -LiteralPath $zielOrdner -Filter 'radioconda-*-Windows-x86_64.exe')
+    if ($lokal.Count -gt 1) { throw 'Bitte nur eine Radioconda-Version für das Paket bereitstellen.' }
+    if ($lokal.Count -eq 1 -and (Test-Path "$($lokal[0].FullName).sha256")) { return }
+
     Schreibe-Schritt 'Ermittle aktuelle Radioconda/GNU-Radio-Version...'
     $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/radioconda/radioconda-installer/releases/latest'
     $assets = @($release.assets)
@@ -99,6 +103,25 @@ function Lade-GnuRadioPayload {
     }
 }
 
+function Stelle-FFmpegBereit {
+    $ziel = Join-Path $ProjektWurzel 'installer_payload\ffmpeg'
+    $liste = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ffmpeg.sha256')
+    if (-not (Test-Path "$ziel\ffmpeg.exe")) {
+        $basis = Join-Path $ProjektWurzel '.build\ffmpeg-9.0.2'
+        New-Item -ItemType Directory -Force $basis, $ziel | Out-Null
+        $paket = 'ffmpeg-9.0.2-full_build-shared'
+        Invoke-WebRequest "https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/$paket.zip" -OutFile "$basis\$paket.zip"
+        Expand-Archive -LiteralPath "$basis\$paket.zip" -DestinationPath $basis -Force
+        Copy-Item "$basis\$paket\bin\ffmpeg.exe", "$basis\$paket\bin\*.dll", "$basis\$paket\LICENSE", "$basis\$paket\README.txt" -Destination $ziel
+    }
+    foreach ($zeile in $liste) {
+        $hash, $datei = $zeile -split '  ', 2
+        if ((Get-FileHash -LiteralPath (Join-Path $ziel $datei)).Hash -ne $hash) {
+            throw "FFmpeg-Prüfsumme falsch: $datei"
+        }
+    }
+}
+
 function Pruefe-Payload {
     $benoetigteDateien = @(
         @{ Pfad = 'requirements.txt'; Beschreibung = 'Python-Abhängigkeiten' },
@@ -118,18 +141,11 @@ function Pruefe-Payload {
         @{ Pfad = 'third_party\osmo-tetra\src\demod\simdemod3.py'; Beschreibung = 'Osmocom-TETRA Demodulator-Skript' }
     )
 
-    if (Test-Path (Join-Path $ProjektWurzel 'installer_payload\windows-live\tetra-live.exe')) {
-        foreach ($name in 'tetra-live.exe', 'cwin.exe', 'swin.exe') {
-            $benoetigteDateien += @{ Pfad = "installer_payload\windows-live\$name"; Beschreibung = "Windows-Liveempfang $name" }
-        }
-    } else {
-        $benoetigteDateien += @(
-        @{ Pfad = 'installer_payload\wsl-audio-backend\tools\osmocom-tetra\bin\tetra-rx'; Beschreibung = 'WSL-Audio-Backend tetra-rx' },
-        @{ Pfad = 'installer_payload\wsl-audio-backend\tools\osmocom-tetra\lib\libosmocore.so.16'; Beschreibung = 'WSL-Audio-Backend libosmocore' },
-        @{ Pfad = 'installer_payload\wsl-audio-backend\tools\tetra-codec\bin\tetra-audio-backend'; Beschreibung = 'WSL-Audio-Backend Programm' },
-        @{ Pfad = 'installer_payload\wsl-audio-backend\tools\tetra-codec\bin\cdecoder'; Beschreibung = 'WSL-Audio-Backend cdecoder' },
-        @{ Pfad = 'installer_payload\wsl-audio-backend\tools\tetra-codec\bin\sdecoder'; Beschreibung = 'WSL-Audio-Backend sdecoder' }
-        )
+    foreach ($name in 'tetra-live.exe', 'cwin.exe', 'swin.exe') {
+        $benoetigteDateien += @{ Pfad = "installer_payload\windows-live\$name"; Beschreibung = "Windows-Liveempfang $name" }
+    }
+    foreach ($name in 'LICENSE', 'README.txt', 'avcodec-63.dll', 'avdevice-63.dll', 'avfilter-12.dll', 'avformat-63.dll', 'avutil-61.dll', 'ffmpeg.exe', 'swresample-7.dll', 'swscale-10.dll') {
+        $benoetigteDateien += @{ Pfad = "installer_payload\ffmpeg\$name"; Beschreibung = "FFmpeg $name" }
     }
 
     $fehlend = @()
@@ -150,6 +166,8 @@ function Pruefe-Payload {
         throw 'Radioconda/GNU Radio sollte eingebettet werden, aber der Installer fehlt.'
     }
 
+    $soll = (Get-Content -LiteralPath "$($gnuradioInstaller.FullName).sha256" -First 1).Split(' ')[0]
+    if ((Get-FileHash $gnuradioInstaller.FullName).Hash -ne $soll) { throw 'Radioconda-Prüfsumme falsch.' }
     Schreibe-Schritt 'Windows-Nutzlast ist vollständig.'
 }
 
@@ -284,6 +302,7 @@ Push-Location $ProjektWurzel
 try {
     Initialisiere-Submodule
     Lade-GnuRadioPayload
+    Stelle-FFmpegBereit
     Pruefe-Payload
     Baue-AppExe
     Baue-Installer

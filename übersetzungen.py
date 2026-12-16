@@ -26,6 +26,7 @@ ENGLISCHE_TEXTE = {
     "Umbenennen": "Rename",
     "Entfernen": "Remove",
     "Digitale Stille verwerfen": "Discard digital silence",
+    "Auto-MP3 bei unverschlüsselter Sprache (Direktempfang)": "Auto MP3 for clear speech (direct reception)",
     "MP3 zusätzlich erstellen": "Also create MP3",
     "FFmpeg fehlt": "FFmpeg missing",
     "Mindestdauer (s)": "Minimum duration (s)",

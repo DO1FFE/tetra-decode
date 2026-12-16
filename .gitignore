@@ -15,3 +15,6 @@ dist-installer/TETRA-Decode-Windows-Offline-Setup.exe*
 dist-installer/TETRA-Decode-Windows-Alpha-DE-EN-Setup.exe*
 dist-installer/*/TETRA-Decode-Windows-Alpha-DE-EN-Setup.exe*
 output/playwright/
+
+installer_payload/ffmpeg/
+dist-installer/*/*-Offline-Setup.exe*

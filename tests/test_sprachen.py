@@ -149,17 +149,155 @@ class OberflächeTests(unittest.TestCase):
         self.assertEqual(s.spektrumhinweis.text(), "Reception stopped")
         s.diagramm.close()
 
+    def test_instrumente_und_zeitablauf(self):
+        fenster = self._neues_fenster()
+        fenster.schnellstart_einrichten()
+        leiste = fenster.schnell.instrumente
+        messung = self.gui.Empfangsqualität()
+        messung.symbole.append((10, 18, 14))
+        backend = self.gui.WindowsLiveAudio(lambda _: None, lambda _: None)
+        with mock.patch.object(self.gui.time, "monotonic", return_value=10):
+            backend.rahmen("TD-TAKT 348 2 4 0")
+            backend.rahmen("TD-RAHMEN 5 2 6 " + "1"*216)
+            backend.rahmen("TD-RAHMEN 6 4 7 " + "1"*432)
+        leiste.messen(10, messung, backend, 16384)
+        self.assertEqual(leiste.plätze, (False, True, False, True))
+        self.assertEqual(leiste.stufe, 2)
+        self.assertEqual(leiste.spitze, .5)
+        self.assertEqual(leiste.takt, (348, 2, 4, 0))
+        leiste.messen(20, messung, backend, 0)
+        self.assertFalse(any(leiste.plätze))
+        self.assertIsNone(leiste.stufe)
+        self.assertIsNone(leiste.takt)
+        self.assertEqual(len(leiste.punkte), 1)
+        leiste.messen(71, messung, backend, 0)
+        self.assertFalse(leiste.punkte)
+
+    def test_sortierung_und_tabellensuche(self):
+        fenster = self._neues_fenster()
+        fenster.schnellstart_einrichten()
+        s = fenster.schnell
+        for nummer in (200, 30, 101):
+            s._sammeln(420000000, f"SSI={nummer}", True)
+        s._anzeigen()
+        s.tabelle.sortItems(2, self.gui.QtCore.Qt.AscendingOrder)
+        self.assertEqual(s.tabelle.item(0, 2).text(), "30")
+        s.tabellensuche.setText("101")
+        s._sammeln(420000000, "SSI=101", True)
+        s._sammeln(420000000, "SSI=15", True)
+        s._anzeigen()
+        sichtbar = [i for i in range(4) if not s.tabelle.isRowHidden(i)]
+        self.assertEqual(sichtbar, [2])
+        self.assertEqual(s.tabelle.item(2, 3).text(), "2")
+        s.tabelle.sortItems(2, self.gui.QtCore.Qt.DescendingOrder)
+        self.assertFalse(s.tabelle.isRowHidden(1))
+        s.tabellensuche.clear()
+        self.assertFalse(s.auswahl)
+        self.assertTrue(all(not s.tabelle.isRowHidden(i) for i in range(4)))
+        s._aktivität(self.gui.time.monotonic()+4)
+        self.assertFalse(s.frisch)
+
+    def test_gleiche_maße_beim_designwechsel(self):
+        f = self._neues_fenster()
+        f.schnellstart_einrichten()
+        s = f.schnell
+        s.modus.setCurrentIndex(1)
+        f.resize(1242, 806)
+        f.show()
+        maße = []
+        for index in (2, 1):
+            f.design_oben.setCurrentIndex(index)
+            self.anwendung.processEvents()
+            maße.append([(feld.size(), feld.font().pointSizeF()) for feld in
+                         (f.design_oben, s.frequenz, s.abgleich, s.aufnahme)])
+        self.assertEqual(*maße)
+
+    def test_details_aufnahme_und_kompaktmodus(self):
+        fenster = self._neues_fenster()
+        fenster.schnellstart_einrichten()
+        s = fenster.schnell
+        s._sammeln(420000000, "D-SDS DATA", True)
+        s._anzeigen()
+        s.mehr.setChecked(True)
+        self.assertIn("D-SDS DATA", s.detailfeld.toPlainText())
+        s._sammeln(420000000, "D-LOCATION UPDATE ACCEPT", True)
+        s._anzeigen()
+        self.assertIn("D-SDS DATA", s.detailfeld.toPlainText())
+        s.rohdaten.setChecked(True)
+        self.assertIn("D-SDS DATA", s.detailfeld.toPlainText())
+        s.mehr.setChecked(False)
+        s.mehr.setChecked(True)
+        self.assertIn("D-LOCATION", s.detailfeld.toPlainText())
+        s.aufnahme.setChecked(True)
+        self.assertIn("Wartet", s.aufnahme.text())
+        s.aufnahme.setChecked(False)
+        fenster.kompakt.setChecked(True)
+        self.assertTrue(s.tonqualität.isHidden())
+        s.technik.setChecked(True)
+        self.assertFalse(s.tonqualität.isHidden())
+        for index in (2, 1, 0):
+            fenster.design_oben.setCurrentIndex(index)
+            self.assertEqual(fenster.theme_combo.currentIndex(), index)
+            self.assertEqual(fenster.config["theme"], ("system", "light", "dark")[index])
+        with mock.patch.object(self.gui, "system_dunkel", return_value=True):
+            fenster._system_design()
+            self.assertTrue(s.instrumente.dunkel)
+        fenster.sprachwahl_oben.setCurrentIndex(1)
+        self.assertEqual(fenster.kompakt.text(), "Compact")
+        self.assertIn("Record", s.aufnahme.text())
+
+    def test_offline_paket_startet_sich_nicht_als_pip(self):
+        prüfung = self.gui.SetupWorker()
+        self.assertNotIn("qdarkstyle", prüfung.PY_MODULES)
+        with ExitStack() as rahmen:
+            rahmen.enter_context(mock.patch.object(self.gui.sys, "frozen", True, create=True))
+            rahmen.enter_context(mock.patch.object(self.gui.shutil, "which", return_value="vorhanden"))
+            rahmen.enter_context(mock.patch.object(self.gui, "_official_osmo_decoder_available", return_value=True))
+            rahmen.enter_context(mock.patch.object(prüfung, "_has_module", return_value=False))
+            starten = rahmen.enter_context(mock.patch.object(prüfung, "_run_cmd"))
+            skript = rahmen.enter_context(mock.patch.object(prüfung, "_run_install_script"))
+            rahmen.enter_context(mock.patch("builtins.open", mock.mock_open()))
+            prüfung.run()
+            starten.assert_not_called()
+            skript.assert_not_called()
+
+    def test_lautsprecher_und_aufnahme(self):
+        import struct
+        f = self._neues_fenster()
+        f.schnellstart_einrichten()
+        s = f.schnell
+        p = s.spieler
+        block = struct.pack("<hh", -32000, 16000)
+        s.stummschalter.setChecked(False)
+        s.lautstärke.setValue(50)
+        self.assertEqual(p._ausgabepegel(block), struct.pack("<hh", -16000, 8000))
+        s.stummschalter.click()
+        self.assertEqual(p._ausgabepegel(block), bytes(4))
+        s.lautstärke.setValue(25)
+        self.assertEqual(p._ausgabepegel(block), bytes(4))
+        self.assertTrue(f.config["direkt_stumm"])
+        s.stummschalter.click()
+        self.assertEqual(p._ausgabepegel(block), struct.pack("<hh", -8000, 4000))
+        s.lautstärke.setValue(100)
+        self.assertEqual(p._ausgabepegel(block), block)
+        s.lautstärke.setValue(0)
+        self.assertEqual(p._ausgabepegel(block), bytes(4))
+
     def test_direktaufnahme_ohne_doppeltes_pcm(self):
         w = self._neues_fenster()
         w.schnellstart_einrichten()
         s = w.schnell
         spieler = s.spieler
+        s.stummschalter.setChecked(True)
         spieler._stream = mock.Mock()
         with mock.patch.object(self.gui, "Aufnahme") as datei:
             spieler.puffer.einfügen(b"vorher")
             s.aufnahme.setChecked(True)
             spieler.puffer.einfügen(b"eins")
+            datei.return_value.datei.getnframes.return_value = 61*8000
+            datei.return_value.rate = 8000
             s._anzeigen()
+            self.assertIn("01:01", s.aufnahme.text())
             spieler.puffer.einfügen(b"zwei")
             s.aufnahme.setChecked(False)
             spieler.puffer.einfügen(b"danach")
@@ -371,6 +509,31 @@ class OberflächeTests(unittest.TestCase):
         self.assertLess(schlechter, snr)
         self.assertGreater(grösser, evm)
 
+    def test_auto_mp3_freigabe_und_abstände(self):
+        d = self.gui.TetraDecoder()
+        d.direktton = True
+        d.direktpuffer = mock.Mock()
+        d.auto_mp3 = mock.Mock()
+        b = d._live_audio_backend = self.gui.WindowsLiveAudio(lambda _: None, lambda _: None)
+        b.kanal = mock.Mock()
+        b.kanal.stdin.write.return_value = 1380
+        b._running.set()
+        b.set_clear_audio()
+        ton = b"\1\2" * 160
+        d._pcm_weitergeben(ton)
+        d.auto_mp3.einfügen.assert_not_called()
+        for nummer in (4, 8, 16, 28):
+            b.rahmen(f"TD-RAHMEN {nummer} 1 5 " + "10" * 216)
+        self.assertEqual((b.doppelabstände, b.dreifachabstände), (1, 1))
+        d._pcm_weitergeben(ton)
+        b.sprachzeit -= 1
+        d._pcm_weitergeben(ton)
+        b.set_encrypted()
+        d._pcm_weitergeben(ton)
+        d.direktpuffer = None
+        d._pcm_weitergeben(ton)
+        d.auto_mp3.einfügen.assert_called_once_with(ton, (1, 5))
+
     def test_windows_rahmen_nur_bei_freigabe(self):
         import struct
         backend = self.gui.WindowsLiveAudio(lambda text: None, lambda daten: None)
@@ -482,7 +645,6 @@ class OberflächeTests(unittest.TestCase):
                 klasse, "start", side_effect=AssertionError("Worker und Hardwarestarts sind gesperrt.")
             ))
         for name in (
-            "_wsl_tetra_audio_backend_available", "_wsl_osmo_decoder_available",
             "_official_osmo_decoder_available", "_native_osmo_tools_available",
             "_legacy_osmo_decoder_available", "_legacy_audio_decoder_available",
         ):

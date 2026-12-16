@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param()
 
 $ErrorActionPreference = 'Stop'
@@ -263,17 +263,12 @@ foreach ($tool in $toolTargets) {
     }
 }
 
-$sourceInstaller = Join-Path $projectRoot 'scripts\ensure_osmocom_tetra.ps1'
 $nativeOsmocomReady = (Test-Path (Join-Path $installRoot 'osmocom-tetra\tetra-rx.exe')) -and
     (Test-Path (Join-Path $installRoot 'osmocom-tetra\float_to_bits.exe'))
 if ($nativeOsmocomReady) {
     Write-Host "Native osmocom-tetra Windows-Binaries sind vorhanden."
-} elseif (Test-Path $sourceInstaller) {
-    try {
-        & powershell -NoProfile -ExecutionPolicy Bypass -File $sourceInstaller
-    } catch {
-        Write-Warning "osmocom-tetra Source-Integration konnte nicht abgeschlossen werden: $_"
-    }
+} else {
+    throw 'Die nativen Windows-Decoder fehlen. Bitte das vollständige Offline-Paket verwenden.'
 }
 
 Ensure-GnuRadio -ProjectRoot $projectRoot

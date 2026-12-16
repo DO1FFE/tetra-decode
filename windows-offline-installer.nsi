@@ -58,24 +58,18 @@ Section "Programmdateien" SEC_APP
   SetOutPath "$INSTDIR"
   File /oname=${APPEXE} "${APPEXE}"
   File "README.md"
-  File "requirements.txt"
-  File "setup.ps1"
-  File "install.ps1"
-
   SetOutPath "$INSTDIR\scripts"
-  File /r "scripts\*"
-
-  SetOutPath "$INSTDIR\patches"
-  File /r "patches\*"
-
+  File "scripts\windows_postinstall.ps1"
+  File "scripts\ensure_gnuradio_windows.ps1"
+  File "scripts\signalqualitaet.py"
   SetOutPath "$INSTDIR\third_party\osmo-tetra"
   File /r /x ".git" "third_party\osmo-tetra\*"
 
-  SetOutPath "$INSTDIR\tools"
-  File /r "installer_payload\wsl-audio-backend\tools\*"
-
-  SetOutPath "$INSTDIR\licenses\wsl-audio-backend"
-  File "installer_payload\wsl-audio-backend\README.txt"
+  SetOutPath "$INSTDIR\windows-live"
+  File "installer_payload\windows-live\*.exe"
+  SetOutPath "$INSTDIR\ffmpeg"
+  File "installer_payload\ffmpeg\*"
+  SetOutPath "$INSTDIR\licenses\decoder"
   File /r "installer_payload\wsl-audio-backend\licenses\*"
 
   SetOutPath "$R9\tetra-decode\rtl-sdr\x64"
@@ -131,7 +125,8 @@ Section "Uninstall"
 
   Delete "$INSTDIR\uninstall.exe"
   RMDir /r "$INSTDIR\licenses"
-  RMDir /r "$INSTDIR\tools"
+  RMDir /r "$INSTDIR\windows-live"
+  RMDir /r "$INSTDIR\ffmpeg"
   RMDir /r "$INSTDIR"
 
   ${If} $R9 != ""

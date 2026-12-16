@@ -16,7 +16,9 @@ the external decoder components.
 
 **Channel spectrum** opens a window with auto level, smoothing and waterfall. The GNU Radio channel filter supplies 256 samples around the tuned frequency without interrupting reception. Without samples the graph stays blank. Double-clicking or applying a favourite switches to single-frequency mode and briefly interrupts reception while keeping the identifier list.
 
-**Save WAV** toggles recording of permitted decoder audio and resets when reception stops. **Recordings** opens shared file rules including MP3. **Favourites** shares entries with advanced mode.
+Enable **Recordings → Auto MP3 for clear speech (direct reception)** to save approved voice audio in **TetraVoice** under your home folder. This option is off by default and requires FFmpeg. Files close after two seconds without voice data, on channel changes or when reception stops. A successful export keeps only the MP3. If conversion fails, the WAV remains. Manual recording takes priority. Minimum duration and storage limits apply.
+
+**Record** toggles recording of permitted decoder audio and resets when reception stops. **Recordings** opens shared file rules including MP3. **Favourites** shares entries with advanced mode.
 
 **Signal quality** shows estimated SNR and error vector magnitude (EVM) during Windows live reception. Higher SNR and lower EVM are better. The display uses the last second’s median, based on the [DSD-neo QPSK estimator](https://github.com/arancormonk/dsd-neo/blob/a828d7abdd56cb041d795c9312cebd6b811aebe2/src/io/radio/rtl_view_rings.cpp) with TETRA bandwidth correction. Noise alone may produce readings. Diagnostics includes the last 30 seconds’ ranges and CRC results for detected blocks.
 
@@ -28,7 +30,7 @@ Under **Advanced → Spectrum**, click to select a sample, Ctrl-click for a near
 
 **Auto level** adjusts the vertical scale and waterfall colours. Disable it to freeze the range. **Smooth** affects only the curve. The waterfall shows up to 90 sweeps, newest at the top. **Diagnostics** displays raw statistics and up to 150 sweep and recording events each, with text export.
 
-**Recordings** sets rules for new WAV recordings. Enable recording separately with **Save WAV**. Filters and limits are off by default. Digital silence means all samples are zero. Minimum duration also discards short recordings containing audio. Additional MP3 export requires FFmpeg with libmp3lame on PATH.
+**Recordings** sets rules for new WAV recordings. Use **Record** to start and finish a recording. The button shows the format and the duration of recorded audio. Waiting means the recorder is armed. MP3 export starts when the WAV file is closed. Filters and limits are off by default. Digital silence means all samples are zero. Minimum duration also discards short recordings containing audio. The Windows offline installer includes FFmpeg with libmp3lame for MP3 export.
 
 Age and storage limits permanently delete older files using the new `voice_TD_` or `rec_TD_` naming scheme when a recording finishes. WAV and MP3 count together per folder. The latest recording is kept even if it exceeds the limit. Legacy filenames are left untouched.
 
@@ -55,6 +57,10 @@ new packages built from it. Older executables do not gain English support
 until they are replaced with a new build. External decoder output and helper
 installation scripts may still use their original language.
 
+Choose **System**, **Light** or **Dark** in the header. **Compact** frees up space for smaller displays. Expand **Audio details** for buffer diagnostics. The 60-second SNR graph and quality rating are indicative. Sync counts detected slots in the last window. Slots 1–4 show voice frames observed in the last 0.8 seconds. Grey slots may still carry data. The audio meter shows digital peak level.
+
+Click a column header to sort. **Filter table** searches all columns without changing audio selection. Active IDs are highlighted for three seconds. Double-click a message to open **Details**.
+
 ## Windows package
 
 The alpha Inno Setup package is named `TETRA-Decode-Windows-Alpha-DE-EN-Setup.exe`. Select
@@ -63,7 +69,7 @@ desktop shortcut is optional. The installer language and the application's
 saved language are separate settings.
 
 The complete package includes the application, RTL-SDR tools, Zadig,
-Osmocom-TETRA components, GNU Radio/Radioconda and either the native Windows or WSL audio backend.
+Osmocom-TETRA components, GNU Radio/Radioconda and the native Windows audio backend and FFmpeg. Installation and runtime work offline without WSL.
 Installation requires administrator rights. The portable `tetra-decode.exe`
 contains the Python GUI dependencies but requires the external SDR and
 decoder tools separately.

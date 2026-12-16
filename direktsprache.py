@@ -5,6 +5,10 @@ from übersetzungen import aktuelle_sprache, anzeigetext
 
 
 _TEXTE = {
+    "Zeile auswählen oder doppelklicken, um die Details zu öffnen.": "Select or double-click a line to view details.",
+    "Audiodetails": "Audio details",
+    "Details": "Details",
+    "Aufnahme starten oder abschließen. MP3 wird nach dem Abschluss erstellt.": "Start or finish recording. MP3 is created after recording ends.",
     "Sprache · Vollrahmen / Teilrahmen / ausgelassen": "Voice · full frames / half frames / skipped",
     "350 Zeitschlitze · erkannt / verpasst / korrigiert / neu synchronisiert": "350 slots · detected / missed / realigned / resynchronized",
     "Lieferpausen über 500 ms · einschließlich möglicher Funkpausen": "Delivery gaps over 500 ms · includes possible radio pauses",

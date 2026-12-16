@@ -23,7 +23,7 @@ def geprüfte_regeln(daten):
     """Ungültige Profilwerte dürfen keine Löschung aktivieren."""
     if not isinstance(daten, dict):
         return {}
-    regeln = {k: daten.get(k) is True for k in ("stille", "mp3")}
+    regeln = {k: daten.get(k) is True for k in ("stille", "mp3", "auto_mp3")}
     for k, maximum in (("tage", 36500), ("mb", 1000000), ("mindestdauer", 3600)):
         wert = daten.get(k)
         regeln[k] = wert if type(wert) is int and 0 <= wert <= maximum else 0
@@ -62,8 +62,18 @@ def begrenzen(ordner, tage, megabyte, geschützt=()):
             melden("Limit · " + pfad.name)
 
 
+def ffmpeg_pfad():
+    """Die installierte Ausgabe nutzt bevorzugt ihr eigenes FFmpeg."""
+    import sys
+    if getattr(sys, "frozen", False) and sys.platform == "win32":
+        programm = Path(sys.executable).parent / "ffmpeg" / "ffmpeg.exe"
+        if programm.is_file():
+            return str(programm)
+    return shutil.which("ffmpeg")
+
+
 def exportieren(pfad):
-    programm = shutil.which("ffmpeg")
+    programm = ffmpeg_pfad()
     if not programm:
         raise OSError("FFmpeg fehlt")
     ziel = pfad.with_suffix(".mp3")
@@ -82,7 +92,8 @@ def exportieren(pfad):
 
 
 class Aufnahme:
-    def __init__(self, ordner, art, rate, regeln):
+    def __init__(self, ordner, art, rate, regeln, *, nur_mp3=False):
+        self.nur_mp3 = nur_mp3
         self.regeln = geprüfte_regeln(regeln)
         self.rate = rate
         self.signal = False
@@ -115,11 +126,62 @@ class Aufnahme:
             melden(f"WAV · {self.ziel.name} · {dauer:.2f} s")
             if r.get("mp3"):
                 exportieren(self.ziel)
+                if self.nur_mp3:
+                    self.ziel.unlink()
             begrenzen(self.ziel.parent, r.get("tage", 0), r.get("mb", 0),
                       (self.ziel, self.ziel.with_suffix(".mp3")))
         except (OSError, subprocess.SubprocessError) as fehler:
             melden(f"Fehler · {self.ziel.name} · {fehler}")
             _protokoll.exception("Aufnahme konnte nicht abgeschlossen werden")
+
+
+class Sprachaufnahme:
+    """Ein Direktempfang. Nur der GUI-Takt schreibt auf die Platte."""
+
+    def __init__(self, ordner, regeln):
+        self.ordner = Path(ordner)
+        self.regeln = dict(regeln, mp3=True, stille=True)
+        self.sperre = threading.Lock()
+        self.offen = True
+        self.blöcke = deque(maxlen=500)
+        self.aufnahme = None
+        self.zuletzt = None
+        self.überlauf = False
+
+    def einfügen(self, daten, kanal):
+        with self.sperre:
+            if self.offen and daten:
+                if len(self.blöcke) == self.blöcke.maxlen:
+                    self.überlauf = True
+                self.blöcke.append((time.monotonic(), kanal, daten))
+
+    def _beenden(self):
+        datei, self.aufnahme = self.aufnahme, None
+        if datei:
+            datei.close()
+
+    def aktualisieren(self, ende=False):
+        with self.sperre:
+            if ende:
+                self.offen = False
+            daten, self.blöcke = self.blöcke, deque(maxlen=500)
+            überlauf, self.überlauf = self.überlauf, False
+        if überlauf:
+            melden("Auto-MP3 · Puffer voll, Aufnahme geteilt")
+            self._beenden()
+        for zeit, kanal, block in daten:
+            if self.aufnahme and (zeit - self.zuletzt >= 2 or kanal != self.kanal):
+                self._beenden()
+            if not self.aufnahme:
+                if not block.strip(b"\0"):
+                    continue
+                self.ordner.mkdir(parents=True, exist_ok=True)
+                self.aufnahme = Aufnahme(self.ordner, "voice", 8000, self.regeln, nur_mp3=True)
+                self.kanal = kanal
+            self.zuletzt = zeit
+            self.aufnahme.writeframes(block)
+        if ende or (self.aufnahme and time.monotonic() - self.zuletzt >= 2):
+            self._beenden()
 
 
 # © 2026 Erik Schauer, do1ffe@darc.de

@@ -6,7 +6,7 @@ Das Windows-Komplettpaket wird mit Inno Setup gebaut. Das deutsch-englische Alph
 
 ## Nativer Windows-Liveempfang
 
-Das Inno-Setup-Skript wählt die native Variante, wenn `installer_payload/windows-live/tetra-live.exe` existiert. Dann sind auch `cwin.exe` und `swin.exe` erforderlich. Diese Variante überspringt die WSL-Einrichtung. Die GNU-Radio-Umgebung benötigt NumPy und das mitgelieferte Skript `scripts/signalqualitaet.py`.
+Installation und Empfang unter Windows funktionieren ohne WSL und Internetzugang. Das Programm nutzt die mitgelieferten Decoder und FFmpeg. Das Setup prüft die erforderlichen GNU-Radio-Module und installiert bei Bedarf das gebündelte Radioconda. Die Zuordnung von WinUSB zum richtigen Stick erfolgt bei Bedarf manuell mit Zadig.
 
 Der lokale Testbau verwendet unter Debian MinGW-w64 für x86-64, die Paketheader von libosmocore-dev 1.7.0 und den entpackten Quelltext von libosmocore 1.7.0. Der Codec-Bau erwartet die bereits für das Projekt vorbereiteten ETSI-Quellen. Beide Skripte arbeiten mit temporären Kopien.
 
@@ -20,27 +20,6 @@ Der Windows-Empfänger hält den Zeittakt über bis zu 50 fehlende Bursts und su
 Für die Sprachwiedergabe werden Zeitschlitz und Nutzungskennung zusammen ausgewählt. Bei einem geteilten Rahmen muss der erste Signalisierungsblock eine gültige Prüfsumme haben. Ist der zweite Block für Sprache verfügbar, verarbeitet der Kanaldecoder diese 216 Bit und markiert die erste Hälfte als fehlend. Die Freigabe erfolgt nach erkannter unverschlüsselter Signalisierung.
 
 Die drei Windows-Programme und die GUI müssen gemeinsam aktualisiert werden. Das letzte Füllwort der internen Kanalpipe kennzeichnet Teilrahmen und Kanalwechsel. Die Diagnose zählt je 350 Zeitschlitze erkannte und verpasste Bursts, Zeitkorrekturen und die Rückkehr zur Synchronisationssuche. Eine Zeitkorrektur kann auch bei einem erfolgreich erkannten Burst auftreten. Vor der Weitergabe sind die Rechte für die neu gebauten Programme zu prüfen.
-
-## Optionale WSL-Einrichtung für die bisherige Variante
-
-Ab Version 2026.12.15.2 findet das Setup die native WSL-Anwendung auch
-aus einem 32-Bit-Hilfsprozess. Falls die Debian-Installation mit der
-Vorgängerversion direkt nach „Ja“ scheiterte, starte das neue Setup
-erneut. Eine vorhandene Linux-Distribution muss dafür nicht entfernt werden.
-
-Das interaktive Setup prüft im Benutzerkonto, ob die Standarddistribution
-mit Bash und wslpath startet. Fehlt eine Distribution, bietet es WSL mit
-Debian an. Bei einer registrierten Distribution mit fehlgeschlagenem Start
-kann es WSL ohne zusätzliche Distribution einrichten. Beide Aktionen
-erfordern ein ausdrückliches Ja. Bei Zeitüberschreitung oder unklarer
-Prüfung bleibt die Konfiguration unverändert. Im stillen Modus entfällt
-dieser Schritt.
-
-Für den Download ist Internet nötig. Windows bei Bedarf neu starten und
-Debian einmal aus dem Startmenü öffnen, um das Linux-Konto einzurichten.
-Mit `wsl -l -v` und `wsl --status` lässt sich die Einrichtung prüfen.
-Der Installer erzwingt keinen Neustart und wechselt die Standarddistribution
-nicht selbst.
 
 ## Sprache
 
@@ -67,7 +46,8 @@ separaten Buildweg; dessen Installationsoberfläche wird dadurch nicht
 - `tetra-decode.exe`: per PyInstaller gebaute GUI mit den Python-Abhängigkeiten aus `requirements.txt`.
 - RTL-SDR-Werkzeuge: `rtl_sdr.exe`, `rtl_fm.exe`, `rtl_power.exe`, `rtl_test.exe` und benötigte Laufzeitbibliotheken.
 - Osmocom-TETRA: `tetra-rx.exe`, `float_to_bits.exe`, MSYS2-Laufzeitbibliotheken und das offizielle `simdemod3.py` aus `third_party/osmo-tetra`.
-- TETRA-Audio-Backend: vorgebaute x86_64-Linux-Werkzeuge für WSL, audiofähiges `tetra-rx`, `cdecoder`, `sdecoder`, `tetra-audio-backend` und benötigte Linux-Bibliotheken.
+- Nativer Empfang mit `tetra-live.exe`, `cwin.exe`, `swin.exe` und `signalqualitaet.py`.
+- FFmpeg 9.0.2 (Gyan Shared) mit den zugehörigen DLLs, Lizenz und Hinweisen. Der Paketbau prüft alle Dateien anhand von `scripts/ffmpeg.sha256`.
 - Zadig: Treiberwerkzeug für WinUSB/libusb-Geräte.
 - GNU Radio/Radioconda: wird als großer Installer-Payload eingebettet und während der Installation lokal installiert. Dadurch ist kein winget-, Chocolatey- oder Internet-Zugriff auf dem Zielsystem nötig.
 
@@ -89,11 +69,10 @@ Falls kein Windows/Inno-Setup-Compiler verfügbar ist, kann ein vollständiger N
 
 ```bash
 sudo apt-get install nsis
-./scripts/build_wsl_audio_payload.sh
 ./scripts/build_windows_offline_nsis.sh
 ```
 
-Das Ergebnis liegt unter `dist-installer/TETRA-Decode-Windows-Offline-Setup.exe` und enthält die App, RTL-SDR, Zadig, Osmocom-TETRA, Radioconda/GNU Radio und das vollständige WSL-Live-Audio-Backend ohne nachträglichen Codec-Download.
+Das Ergebnis liegt unter `dist-installer/TETRA-Decode-Windows-Offline-Setup.exe` und enthält die App, RTL-SDR, Zadig, Osmocom-TETRA, Radioconda/GNU Radio und die nativen Decoder und FFmpeg. Die vorgefertigten Windows-Dateien müssen bereits im Paketverzeichnis liegen.
 
 Im Installer gibt es eine Komponenten-Seite. `Desktop-Verknüpfung erstellen`
 ist dort standardmäßig aktiviert und kann bei Bedarf abgewählt werden.

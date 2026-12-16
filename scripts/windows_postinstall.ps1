@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [switch] $InstallGnuRadio,
     [switch] $RequireBundledGnuRadio
@@ -43,7 +43,7 @@ foreach ($toolPath in @(
     Write-Log "PATH geprüft: $toolPath"
 }
 
-$requiredRtl = @('rtl_sdr.exe', 'rtl_fm.exe', 'rtl_power.exe', 'rtl_test.exe')
+$requiredRtl = @('rtlsdr.dll','pthreadVC2.dll','msvcr100.dll', 'rtl_sdr.exe', 'rtl_fm.exe', 'rtl_power.exe', 'rtl_test.exe')
 foreach ($binary in $requiredRtl) {
     $candidate = Join-Path (Join-Path $InstallRoot 'rtl-sdr\x64') $binary
     if (Test-Path $candidate) {
@@ -64,31 +64,30 @@ if (Test-Path $zadig) {
 
 $osmocomRoot = Join-Path $InstallRoot 'osmocom-tetra'
 $requiredOsmocom = @('tetra-rx.exe', 'float_to_bits.exe', 'msys-2.0.dll', 'msys-gcc_s-seh-1.dll')
-$osmocomComplete = $true
 foreach ($binary in $requiredOsmocom) {
     $candidate = Join-Path $osmocomRoot $binary
     if (Test-Path $candidate) {
         Write-Log "Osmocom-TETRA vorhanden: $binary"
     } else {
         Write-Log "WARNUNG: Osmocom-TETRA fehlt: $binary"
-        $osmocomComplete = $false
         $InstallationOk = $false
     }
 }
 
-$sourceInstaller = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'ensure_osmocom_tetra.ps1'
-if ($osmocomComplete) {
-    Write-Log 'Native Osmocom-TETRA-Binaries sind vorhanden; WSL-/Source-Fallback wird übersprungen.'
-} elseif (Test-Path $sourceInstaller) {
-    Write-Log 'Prüfe Osmocom-TETRA Source-/WSL-Integration.'
-    try {
-        & powershell -NoProfile -ExecutionPolicy Bypass -File $sourceInstaller *>&1 |
-            ForEach-Object { Write-Log $_.ToString() }
-    } catch {
-        Write-Log "WARNUNG: Osmocom-TETRA Source-/WSL-Integration fehlgeschlagen: $_"
+$programm = Split-Path -Parent $PSScriptRoot
+foreach ($datei in 'windows-live\tetra-live.exe','windows-live\cwin.exe','windows-live\swin.exe','scripts\signalqualitaet.py','ffmpeg\ffmpeg.exe') {
+    if (-not (Test-Path -LiteralPath (Join-Path $programm $datei) -PathType Leaf)) {
+        Write-Log "Pflichtdatei fehlt: $datei"
+        $InstallationOk = $false
     }
-} else {
-    Write-Log 'WARNUNG: ensure_osmocom_tetra.ps1 wurde nicht gefunden.'
+}
+$encoder = Join-Path $programm 'ffmpeg\ffmpeg.exe'
+if (Test-Path -LiteralPath $encoder) {
+    $liste = & $encoder -hide_banner -encoders 2>&1
+    if ($LASTEXITCODE -ne 0 -or -not ($liste -match '\blibmp3lame\b')) {
+        Write-Log 'Der enthaltene MP3-Encoder ist nicht einsatzbereit.'
+        $InstallationOk = $false
+    }
 }
 
 $demodScript = Join-Path (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)) 'third_party\osmo-tetra\src\demod\simdemod3.py'
