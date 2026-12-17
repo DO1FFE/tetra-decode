@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TETRA Decode 2026.12.16.12 – Windows-Download und Anleitung</title>
-<meta name="description" content="TETRA Decode 2026.12.16.12 für Windows x64 mit vier parallelen Zeitschlitzen, MP3-Aufnahmen und Sync-Diagnose. Download, SHA-256 und Anleitung.">
+<title>TETRA Decode 2026.12.17.1 – Windows-Download und Anleitung</title>
+<meta name="description" content="TETRA Decode 2026.12.17.1 für Windows x64 mit vier parallelen Zeitschlitzen, MP3-Aufnahmen und Sync-Diagnose. Download, SHA-256 und Anleitung.">
 <link rel="icon" type="image/png" sizes="16x16" href="funkmast-16.png">
 <link rel="icon" type="image/png" sizes="32x32" href="funkmast-32.png">
 <link rel="apple-touch-icon" href="funkmast-256.png">
@@ -17,8 +17,8 @@
 <div><small>Windows x64 &nbsp; / &nbsp; Deutsch &amp; English</small>
 <h1>TETRA Decode</h1>
 <p class="intro">Empfange TETRA mit deinem RTL-SDR-Stick direkt unter Windows. Prüfe die Signalqualität und höre unverschlüsselte Sprache ohne WSL.</p>
-<a class="laden" href="https://github.com/DO1FFE/tetra-decode/releases/download/alpha-2026.12.16.12-de-en/TETRA-Decode-2026.12.16.12-Windows-x64-Offline-Setup.exe"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 2v13m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>Installer herunterladen</a>
-<p class="info">Alpha 2026.12.16.12 · Offline-Paket · 802,6 MB · EXE</p>
+<a class="laden" href="https://github.com/DO1FFE/tetra-decode/releases/download/alpha-2026.12.17.1-de-en/TETRA-Decode-2026.12.17.1-Windows-x64-Offline-Setup.exe"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 2v13m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>Installer herunterladen</a>
+<p class="info">Alpha 2026.12.17.1 · Offline-Paket · 802,6 MB · EXE</p>
 <a href="#prüfung">SHA-256 prüfen</a></div>
 <figure><figcaption><span>● &nbsp; Spektrum</span> Simulation</figcaption>
 <svg viewBox="0 0 400 160" aria-hidden="true"><defs><pattern id="gitter" width="40" height="32" patternUnits="userSpaceOnUse"><path d="M0 32V0H40" fill="none" stroke="#375266"/></pattern><linearGradient id="verlauf" x2="0" y2="1"><stop stop-color="#4ef0c8" stop-opacity=".55"/><stop offset="1" stop-color="#4ef0c8" stop-opacity="0"/></linearGradient></defs>
@@ -28,8 +28,8 @@
 <div class="wert">S-Meter <strong>S9 +5 dB</strong></div></figure>
 </section>
 <section id="neu">
-<small>Alpha 2026.12.16.12</small>
-<h2>Neu im Direktempfang</h2>
+<small>Alpha 2026.12.17.1</small>
+<h2>Neu im Direktempfang</h2><p>Nach einem Verschlüsselungshinweis kann der Decoder die Sprachausgabe ohne Neustart wieder aufnehmen, sobald eine geprüfte Zuweisung den Sprachkanal als unverschlüsselt bestätigt. Andere gesperrte Zeitschlitze bleiben gesperrt.</p>
 <div class="neuheiten">
 <div><h3>Vier Zeitschlitze parallel</h3><p>Öffne <b>TS 1–4</b> und höre einen einzelnen Zeitschlitz oder mische mehrere auf derselben Frequenz. Die Automatik bevorzugt die von dir eingetragenen SSI, sofern der Decoder sie zuordnen kann. Lautstärke und Stummschaltung kannst du für jeden Zeitschlitz einzeln einstellen.</p></div>
 <div><h3>Aktivität je Frequenz</h3><p>Die farbige Historie zeigt seit Programmstart unter anderem Sprache, Daten und Netzsignale. Volle Punkte markieren die letzten 0,8 Sekunden, offene Punkte frühere Aktivität. Im Fenster <b>TS 1–4</b> öffnest du die Hilfe mit dem Fragezeichen oder <kbd>F1</kbd>.</p></div>
@@ -55,7 +55,7 @@
 <details><summary>Wie lese ich die Anzeigen?</summary><p>Das S-Meter zeigt den relativen Pegel. Ein höherer geschätzter Signal-Rausch-Abstand (SNR) und eine niedrigere Fehlervektorgröße (EVM) sprechen für ein besseres Signal. Die Diagnose zeigt zusätzlich die CRC-Prüfergebnisse der letzten fünf Sekunden.</p></details>
 <details><summary>Warum höre ich keinen Ton?</summary><p>Prüfe zuerst Stummschalter und Lautstärke, dann das Windows-Ausgabegerät und die Kennungsauswahl. Der Kanal kann gerade ausschließlich Daten übertragen. Bei einem Verschlüsselungshinweis bleibt die Wiedergabe vorsorglich stumm. Der Hinweis kann auch einen Netzdienst betreffen.</p></details>
 <details><summary>Wie filtere ich Meldungen und ändere die Sprache?</summary><p>Über „Alle Kennungen“ wählst du mehrere Kennungen aus. Unter „Ausblenden“ kannst du einzelne Meldungsarten ausblenden. Oben rechts neben „Erweitert“ wechselst du zwischen Deutsch und Englisch.</p></details>
-<details id="prüfung" open><summary>Wie prüfe ich den Download?</summary><p>Öffne PowerShell im Downloadordner und führe diesen Befehl aus.</p><pre>Get-FileHash .\TETRA-Decode-2026.12.16.12-Windows-x64-Offline-Setup.exe -Algorithm SHA256</pre><p>Vergleiche alle Zeichen mit diesem SHA-256-Wert. Bei Abweichungen die Datei nicht starten.</p><pre>54ffba3473da8723873cd52c0061f2e03268529d116ab9724a0ec7c6ef5e4941</pre><p><a href="https://github.com/DO1FFE/tetra-decode/releases/download/alpha-2026.12.16.12-de-en/TETRA-Decode-2026.12.16.12-Windows-x64-Offline-Setup.exe.sha256">Prüfsumme Komplettpaket</a></p><p><a href="https://github.com/DO1FFE/tetra-decode/releases/tag/alpha-2026.12.16.12-de-en">Version auf GitHub</a></p></details>
+<details id="prüfung" open><summary>Wie prüfe ich den Download?</summary><p>Öffne PowerShell im Downloadordner und führe diesen Befehl aus.</p><pre>Get-FileHash .\TETRA-Decode-2026.12.17.1-Windows-x64-Offline-Setup.exe -Algorithm SHA256</pre><p>Vergleiche alle Zeichen mit diesem SHA-256-Wert. Bei Abweichungen die Datei nicht starten.</p><pre>381f4c271dd3ccb8a578a9ea3895d490d2eb73463155ad22a605778b112b2ce1</pre><p><a href="https://github.com/DO1FFE/tetra-decode/releases/download/alpha-2026.12.17.1-de-en/TETRA-Decode-2026.12.17.1-Windows-x64-Offline-Setup.exe.sha256">Prüfsumme Komplettpaket</a></p><p><a href="https://github.com/DO1FFE/tetra-decode/releases/tag/alpha-2026.12.17.1-de-en">Version auf GitHub</a></p></details>
 </section></main>
 <footer><span>© 2026 Erik Schauer, <a href="mailto:do1ffe@darc.de">do1ffe@darc.de</a></span><a href="https://do1ffe.de/impressum">Impressum</a><a href="https://do1ffe.de/datenschutz">Datenschutz</a></footer>
 </body></html>
