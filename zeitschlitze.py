@@ -148,6 +148,12 @@ class ZeitschlitzDecoder:
     def __init__(self, fabrik, ausgabe, empfang, modus):
         self.zuordnung = {}
         self.gesperrte_marker = set()
+        self.freigaben = {}
+        self.sperrzeit = [0.] * 4
+        self.netzschutz = False
+        self.freier_marker = [None] * 4
+        self.letzter_rahmen = [-100.] * 4
+        self.prüfsumme = False
         self.gesperrt = [False] * 4
         self.kanäle = [fabrik(ausgabe, lambda daten, i=i: self._pcm(i, daten), modus)
                        for i in range(4)]
@@ -182,17 +188,36 @@ class ZeitschlitzDecoder:
                 kanal.set_clear_audio()
 
     def _sperren(self, i):
+        self.freier_marker[i] = None
+        self.sperrzeit[i] = time.monotonic()
         self.gesperrt[i] = True
         self.kanäle[i].set_encrypted()
         ton = self.empfang()
         if ton:
             ton.sperren(i)
+            puffer = ton.puffer[i]
+            with puffer.sperre:
+                puffer.daten.clear()
+        kanal = self.kanäle[i]
+        with kanal._lock:
+            # Noch ausstehende Codec-Ausgaben verwerfen, Reihenfolge erhalten.
+            for j in range(len(kanal.ausgabemarker)):
+                kanal.ausgabemarker[j] = None
 
     def set_encrypted(self):
+        self.netzschutz = True
+        self.freigaben.clear()
         for i in range(4):
             self._sperren(i)
 
     def ressourcen(self, text, verschlüsselt):
+        if text.startswith("TMV-UNITDATA.ind"):
+            self.prüfsumme = bool(re.search(r"\bCRC=1\b", text))
+        elif text.startswith(("CRC COMP:", "TMB-SAP", "TD-")) or "CRC=0" in text:
+            self.prüfsumme = False
+        gültig = self.prüfsumme or bool(re.search(r"\bCRC=1\b", text))
+        if "RESOURCE " in text:
+            self.prüfsumme = False
         # Nur eine explizite SSI/Usage-Zuordnung verwenden, nie die letzte beliebige SSI.
         treffer = re.search(r"RESOURCE Encr=(\d+)\b.*?Addr=SSI \+ Usage Marker\((\d+)/U(\d+)\)", text)
         if not treffer or "CRC=0" in text:
@@ -204,11 +229,16 @@ class ZeitschlitzDecoder:
             if not art or text.count("RESOURCE ") != 1 or "Air encryption:" in text:
                 return False
             self.gesperrte_marker.add(marker)
+            self.freigaben.pop(marker,None)
             for i, kanal in enumerate(self.kanäle):
                 if kanal.sprachkanal == (i+1, marker):
                     self._sperren(i)
             return True
-        self.zuordnung[marker] = (ssi, time.monotonic())
+        jetzt = time.monotonic()
+        if gültig and not verschlüsselt and art == 0 and text.count("RESOURCE ") == 1:
+            self.freigaben[marker] = jetzt
+            self.gesperrte_marker.discard(marker)
+        self.zuordnung[marker] = (ssi, jetzt)
         return False
 
     def _pcm(self, i, daten):
@@ -229,6 +259,8 @@ class ZeitschlitzDecoder:
             ton.eingang(i, daten, marker, ssi if time.monotonic()-zeit < 10 else None)
 
     def rahmen(self, text):
+        if text.startswith("TD-"):
+            self.prüfsumme = False
         if text.startswith("TD-TAKT "):
             kanal = self.kanäle[0]
             if not re.fullmatch(r"TD-TAKT \d{1,3} \d{1,3} \d{1,3} \d{1,3}", text):
@@ -251,9 +283,30 @@ class ZeitschlitzDecoder:
         treffer = re.fullmatch(r"TD-RAHMEN \d{1,20} ([1-4]) (\d{1,2}) (?:[01]{216}|[01]{432})", text)
         if treffer:
             i = int(treffer[1])-1
-            if int(treffer[2]) in self.gesperrte_marker:
-                self._sperren(i)
+            marker = int(treffer[2])
             kanal = self.kanäle[i]
+            if marker in self.gesperrte_marker:
+                if not self.gesperrt[i]:
+                    self._sperren(i)
+                return True
+            # Nach einer Sperre gilt die Freigabe nur für diesen laufenden Sprachkanal.
+            jetzt = time.monotonic()
+            if self.freier_marker[i] is not None and (
+                    self.freier_marker[i] != marker or jetzt - self.letzter_rahmen[i] > 1):
+                bisher = self.letzter_rahmen[i]
+                self._sperren(i)
+                self.sperrzeit[i] = bisher
+            if self.gesperrt[i]:
+                zeit = self.freigaben.get(marker, -100.)
+                if zeit <= self.sperrzeit[i] or time.monotonic()-zeit > 10:
+                    return True
+                self.freier_marker[i] = marker
+                self.gesperrt[i] = False
+                ton = self.empfang()
+                if ton:
+                    ton.gesperrt[i] = False
+                kanal.set_clear_audio()
+            self.letzter_rahmen[i] = jetzt
             kanal.rahmen(text)
             self.platzzeiten[i] = kanal.platzzeiten[i]
         return True

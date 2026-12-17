@@ -3742,7 +3742,11 @@ class TetraDecoder(QtCore.QObject):
                     if schutz:
                         gesperrt = True
                         backend.set_encrypted()
-                        self.encrypted.emit()
+                        if not isinstance(backend, ZeitschlitzDecoder):
+                            self.encrypted.emit()
+                    elif isinstance(backend, ZeitschlitzDecoder) and gesperrt and txt.startswith("TMB-SAP SYNC") and "CRC=1" in txt and re.search(r"\bAir encryption:\s*0\b",txt,re.I):
+                        backend.netzschutz = False
+                        gesperrt = False
                     elif not gesperrt and re.search(r"\bAir encryption:\s*0\b", txt, re.I) and "CRC=0" not in txt:
                         backend.set_clear_audio()
                     if _decoder_line_for_ui(txt):
